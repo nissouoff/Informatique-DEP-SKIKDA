@@ -30,9 +30,30 @@ const db = createClient({
   authToken: process.env.TURSO_AUTH_TOKEN
 });
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 async function tgCall(method, payload = {}) {
-  const { data } = await axios.post(`${TG_API}/${method}`, payload);
-  return data.result;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      const { data } = await axios.post(`${TG_API}/${method}`, payload, {
+        timeout: 30000
+      });
+      return data.result;
+    } catch (err) {
+      const status = err?.response?.status;
+      const retryAfter = err?.response?.data?.parameters?.retry_after;
+      // Telegram limite les envois par chat (~1 msg/s) : on attend et on réessaie.
+      if (status === 429 && attempt < 5) {
+        await sleep(Math.max(Number(retryAfter) || 1, 1) * 1000 + 250);
+        continue;
+      }
+      if ([500, 502, 503, 504].includes(status) && attempt < 5) {
+        await sleep(1000 * (attempt + 1));
+        continue;
+      }
+      throw err;
+    }
+  }
 }
 
 async function ensureSchema() {
@@ -242,6 +263,8 @@ async function syncAndSendForTargets(targetList) {
         args: [ad.id, String(target.chat_id)]
       });
       console.log(`Envoyé à ${target.title || target.chat_id} : ${ad.title}`);
+      // Espacement pour respecter la limite Telegram (~1 message/seconde par chat).
+      await sleep(1100);
     }
   }
 }
