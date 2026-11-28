@@ -139,6 +139,11 @@ async function dispatchWorkflow(env, inputs) {
   }
 }
 
+async function setCommands(env, scope, commands) {
+  const data = await tg(env, 'setMyCommands', { commands, scope });
+  return data;
+}
+
 async function upsertUser(db, id, from) {
   await db.execute({
     sql: `INSERT INTO users (user_id, username, full_name, step, status)
@@ -458,6 +463,24 @@ export default {
         allowed_updates: ['message', 'channel_post', 'callback_query', 'my_chat_member']
       });
       return Response.json(result);
+    }
+
+    if (url.pathname === '/commands') {
+      if (url.searchParams.get('secret') !== env.WEBHOOK_SECRET) {
+        return new Response('Forbidden', { status: 403 });
+      }
+      const [privateResult, groupResult] = await Promise.all([
+        setCommands(env, { type: 'all_private_chats' }, [
+          { command: 'start', description: 'Démarrer et demander un accès' }
+        ]),
+        setCommands(env, { type: 'all_group_chats' }, [
+          {
+            command: 'depinfoski',
+            description: 'Démarrer le scan des annonces DEP INFO SKI'
+          }
+        ])
+      ]);
+      return Response.json({ private: privateResult, group: groupResult });
     }
 
     if (url.pathname !== '/webhook') return new Response('DepInfo bot', { status: 200 });
