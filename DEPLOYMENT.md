@@ -63,6 +63,6 @@ La réponse JSON doit contenir `"ok":true` et l'URL `https://.../webhook`.
 Envoie `/start` au bot : le message de bienvenue et les boutons arrivent immédiatement.
 Choisis une promotion, envoie le numéro de groupe : la demande part à l'admin via le workflow.
 Quand l'admin clique sur ✅, le workflow déclenche l'acceptation et le message à l'utilisateur.
-`/depinfoski` dans un groupe où le bot est admin lance le scraping immédiatement, puis le workflow rescane le site toutes les 10 minutes.
+`/depinfoski` dans un groupe où le bot est admin lance le scraping immédiatement, puis le workflow rescane le site toutes les 10 minutes. Pour que les annonces importantes soient épinglées, le bot doit aussi avoir le droit **« épingler des messages »** dans les droits d'administrateur du groupe.
 
 > `depinfo.sqlite` n'est plus utilisé : l'état est maintenant dans Turso, partagé par le Worker et GitHub Actions.

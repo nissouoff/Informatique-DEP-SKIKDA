@@ -60,12 +60,17 @@ const SCHEMA_STATEMENTS = [
     badge_urgence TEXT DEFAULT '📢 INFO',
     ai_message TEXT,
     is_relevant INTEGER DEFAULT 1,
+    is_important INTEGER DEFAULT 0,
+    event_at TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   )`,
   `CREATE TABLE IF NOT EXISTS deliveries (
     announcement_id INTEGER NOT NULL,
     chat_id TEXT NOT NULL,
     sent_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    message_id INTEGER,
+    pinned INTEGER DEFAULT 0,
+    reminded INTEGER DEFAULT 0,
     PRIMARY KEY (announcement_id, chat_id)
   )`
 ];
@@ -83,14 +88,19 @@ async function getDb(env) {
   const db = client(env);
   if (!schemaReady) {
     await db.batch(SCHEMA_STATEMENTS.map((sql) => ({ sql, args: [] })));
-    const columns = await db.execute('PRAGMA table_info(requests)');
-    const names = columns.rows.map((col) => col.name);
-    if (!names.includes('admin_message_id')) {
-      await db.execute('ALTER TABLE requests ADD COLUMN admin_message_id INTEGER');
-    }
-    if (!names.includes('decision_notified')) {
-      await db.execute('ALTER TABLE requests ADD COLUMN decision_notified INTEGER DEFAULT 0');
-    }
+    const ensureColumn = async (table, column, definition) => {
+      const columns = await db.execute(`PRAGMA table_info(${table})`);
+      if (!columns.rows.some((col) => col.name === column)) {
+        await db.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+      }
+    };
+    await ensureColumn('requests', 'admin_message_id', 'INTEGER');
+    await ensureColumn('requests', 'decision_notified', 'INTEGER DEFAULT 0');
+    await ensureColumn('announcements', 'is_important', 'INTEGER DEFAULT 0');
+    await ensureColumn('announcements', 'event_at', 'TEXT');
+    await ensureColumn('deliveries', 'message_id', 'INTEGER');
+    await ensureColumn('deliveries', 'pinned', 'INTEGER DEFAULT 0');
+    await ensureColumn('deliveries', 'reminded', 'INTEGER DEFAULT 0');
     schemaReady = true;
   }
   return db;

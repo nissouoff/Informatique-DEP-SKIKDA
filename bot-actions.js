@@ -63,14 +63,19 @@ async function ensureSchema() {
     .filter(Boolean);
   for (const sql of statements) await db.execute(sql);
 
-  const columns = await db.execute('PRAGMA table_info(requests)');
-  const names = columns.rows.map((col) => col.name);
-  if (!names.includes('admin_message_id')) {
-    await db.execute('ALTER TABLE requests ADD COLUMN admin_message_id INTEGER');
-  }
-  if (!names.includes('decision_notified')) {
-    await db.execute('ALTER TABLE requests ADD COLUMN decision_notified INTEGER DEFAULT 0');
-  }
+  const ensureColumn = async (table, column, definition) => {
+    const columns = await db.execute(`PRAGMA table_info(${table})`);
+    if (!columns.rows.some((col) => col.name === column)) {
+      await db.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+  };
+  await ensureColumn('requests', 'admin_message_id', 'INTEGER');
+  await ensureColumn('requests', 'decision_notified', 'INTEGER DEFAULT 0');
+  await ensureColumn('announcements', 'is_important', 'INTEGER DEFAULT 0');
+  await ensureColumn('announcements', 'event_at', 'TEXT');
+  await ensureColumn('deliveries', 'message_id', 'INTEGER');
+  await ensureColumn('deliveries', 'pinned', 'INTEGER DEFAULT 0');
+  await ensureColumn('deliveries', 'reminded', 'INTEGER DEFAULT 0');
 }
 
 function makeHash(annee, author, publishedDate, title, body) {
@@ -249,6 +254,63 @@ async function scrapeByYear(annee) {
   return items;
 }
 
+// Date/heure de l'événement (utile pour épingler, rappeler et désépingler).
+function extractEventDateTime(item) {
+  const text = `${item.title || ''}\n${item.body || ''}`;
+  const { dates } = extractEventDates(text);
+  const today = startOfToday();
+  const upcoming = dates.filter((d) => d >= today).sort((a, b) => a - b);
+  if (!upcoming.length) return null;
+
+  const normalized = normalizeText(text);
+  // On exige "14h", "14h30" ou "14:30" : un simple "Groupe 4 :" ne doit pas
+  // être pris pour une heure.
+  const timeMatch = normalized.match(
+    /(\d{1,2})\s*(?:h\s*:?\s*(\d{2})?|heures?\s*(\d{2})?|:(\d{2}))/i
+  );
+  let hours = 12;
+  let minutes = 0;
+  if (timeMatch) {
+    hours = Number(timeMatch[1]);
+    minutes = Number(timeMatch[2] || timeMatch[3] || timeMatch[4] || 0);
+    if (hours > 23 || minutes > 59) {
+      hours = 12;
+      minutes = 0;
+    }
+  }
+
+  const event = new Date(upcoming[0]);
+  event.setHours(hours, minutes, 0, 0);
+  return event.toISOString();
+}
+
+// Une annonce est "importante" : interro/examen, changement de salle,
+// absence de prof, heure/séance ajoutée, report/annulation, urgence.
+function isImportantAnnouncement(item, ai = {}) {
+  const text = normalizeText(`${item.title || ''}\n${item.body || ''}`).toLowerCase();
+  const patterns = [
+    /interro[gation]?/,
+    /examen/,
+    /contrôle|controle/,
+    /partiel/,
+    /devoir/,
+    /changement de salle|salle de remplacement|décal|decal|report|annul|supprim/,
+    /absence|absent/,
+    /ajout|séance supplémentaire|seance supplementaire|heure supplémentaire|heures sup/,
+    /urgent|important|impératif|imperatif/,
+    /امتحان|اختبار|غياب|قاعة|تعديل|إضافة|إلغاء|مؤجل/
+  ];
+  const byKeyword = patterns.some((re) => re.test(text));
+  return byKeyword || ai.is_important === true || Number(ai.priority_score) >= 90;
+}
+
+function escapeHtml(value) {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 function extractJsonArray(rawText) {
   const cleaned = rawText
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
@@ -282,8 +344,11 @@ Consignes STRICTES :
 2. "priority_score" : 90-100 si demain/48h, 70-89 cette semaine, 40-69 sinon.
 3. "ai_message" : message Telegram vivant, clair, avec emojis, horaire mis en gras (<b>...</b>) et lien https://depinfoskikda.com/ en bas. Utilise uniquement les balises HTML Telegram (<b>, <i>, <code>, <a href="...">).
 
+4. "is_important" : true pour une interrogation, un examen, un contrôle, un ajout d'heure ou de séance, une absence de professeur, un changement de salle, un report ou une annulation. false pour une information calme (cours, document, rappel général).
+5. "event_at" : date et heure de l'événement au format ISO local "AAAA-MM-JJTHH:mm", déduites du texte de l'annonce (pas la date de publication).
+
 Réponds UNIQUEMENT avec un tableau JSON contenant EXACTEMENT une entrée par annonce reçue, avec son "hash" :
-[{"hash":"...","is_relevant":true,"priority_score":95,"badge_urgence":"🚨 URGENT","ai_message":"..."}]
+[{"hash":"...","is_relevant":true,"is_important":true,"event_at":"2026-11-29T14:00","priority_score":95,"badge_urgence":"🚨 URGENT","ai_message":"..."}]
 `;
 
   const stream = await openrouter.chat.send({
@@ -345,8 +410,9 @@ async function syncAndSendForTargets(targetList) {
       await db.execute({
         sql: `
           INSERT OR IGNORE INTO announcements
-            (hash, annee, author, published_date, title, body, priority_score, badge_urgence, ai_message, is_relevant)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (hash, annee, author, published_date, title, body, priority_score, badge_urgence, ai_message,
+             is_relevant, is_important, event_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `,
         args: [
           item.hash,
@@ -358,7 +424,9 @@ async function syncAndSendForTargets(targetList) {
           Number(ai.priority_score) || 50,
           ai.badge_urgence || '📢 INFO',
           ai.ai_message || `📌 <b>${item.title}</b>\n\n${item.body}`,
-          relevant ? 1 : 0
+          relevant ? 1 : 0,
+          relevant && isImportantAnnouncement(item, ai) ? 1 : 0,
+          relevant ? extractEventDateTime(item) || ai.event_at || null : null
         ]
       });
     }
@@ -383,18 +451,116 @@ async function syncAndSendForTargets(targetList) {
     const due = pending.rows.filter((ad) => isAnnouncementRelevant(ad, target));
 
     for (const ad of due) {
-      await tgCall('sendMessage', {
+      const sent = await tgCall('sendMessage', {
         chat_id: String(target.chat_id),
         text: ad.ai_message,
         parse_mode: 'HTML',
         disable_web_page_preview: true
       });
+      const messageId = sent?.message_id || null;
       await db.execute({
-        sql: 'INSERT OR IGNORE INTO deliveries (announcement_id, chat_id) VALUES (?, ?)',
-        args: [ad.id, String(target.chat_id)]
+        sql: `INSERT OR REPLACE INTO deliveries
+              (announcement_id, chat_id, message_id, pinned, reminded)
+              VALUES (?, ?, ?, 0, 0)`,
+        args: [ad.id, String(target.chat_id), messageId]
       });
-      console.log(`Envoyé à ${target.title || target.chat_id} : ${ad.title}`);
+
+      let pinned = false;
+      if (Number(ad.is_important) === 1 && messageId) {
+        try {
+          await tgCall('pinChatMessage', {
+            chat_id: String(target.chat_id),
+            message_id: messageId,
+            disable_notification: true
+          });
+          await db.execute({
+            sql: 'UPDATE deliveries SET pinned = 1 WHERE announcement_id = ? AND chat_id = ?',
+            args: [ad.id, String(target.chat_id)]
+          });
+          pinned = true;
+        } catch (err) {
+          console.log(
+            `Épinglage impossible dans ${target.title || target.chat_id} ` +
+              `(le bot doit être admin avec le droit « épingler des messages ») : ` +
+              `${err?.response?.data?.description || err.message}`
+          );
+        }
+      }
+
+      console.log(
+        `Envoyé à ${target.title || target.chat_id} : ${ad.title}${pinned ? ' (épinglé)' : ''}`
+      );
       // Espacement pour respecter la limite Telegram (~1 message/seconde par chat).
+      await sleep(1100);
+    }
+  }
+
+  await managePinnedMessages();
+}
+
+// Épingle : on retire les messages importants une fois l'événement passé,
+// et on envoie un rappel 20h avant l'événement (une seule fois).
+async function managePinnedMessages() {
+  const rows = await db.execute(`
+    SELECT d.chat_id, d.message_id, d.pinned, d.reminded,
+           a.id, a.title, a.event_at
+    FROM deliveries d
+    JOIN announcements a ON a.id = d.announcement_id
+    WHERE d.pinned = 1
+  `);
+
+  const now = Date.now();
+  for (const row of rows) {
+    if (!row.event_at) continue;
+    const eventTime = new Date(row.event_at).getTime();
+    if (!Number.isFinite(eventTime)) continue;
+
+    if (Number(row.pinned) === 1 && eventTime <= now) {
+      try {
+        await tgCall('unpinChatMessage', {
+          chat_id: row.chat_id,
+          message_id: row.message_id
+        });
+        console.log(`Désépinglé dans ${row.chat_id} : ${row.title}`);
+      } catch (err) {
+        console.log(`Désépinglage impossible dans ${row.chat_id} : ${err.message}`);
+      }
+      await db.execute({
+        sql: 'UPDATE deliveries SET pinned = 0 WHERE announcement_id = ? AND chat_id = ?',
+        args: [row.id, row.chat_id]
+      });
+      continue;
+    }
+
+    const inTwentyHours = eventTime - now;
+    if (
+      Number(row.reminded) === 0 &&
+      inTwentyHours > 0 &&
+      inTwentyHours <= 20 * 60 * 60 * 1000
+    ) {
+      const when = new Date(eventTime).toLocaleString('fr-FR', {
+        weekday: 'long',
+        day: 'numeric',
+        month: 'long',
+        hour: '2-digit',
+        minute: '2-digit'
+      });
+      await tgCall('sendMessage', {
+        chat_id: row.chat_id,
+        text:
+          `⏰ <b>Rappel — l'événement approche !</b>\n` +
+          `${row.title ? `<b>${escapeHtml(row.title)}</b>\n` : ''}` +
+          `📅 ${when}\n\n` +
+          `Plus que quelques heures avant le début. Rendez-vous sur ` +
+          `<a href="https://depinfoskikda.com/">depinfoskikda.com</a>`,
+        parse_mode: 'HTML',
+        disable_web_page_preview: true
+      });
+      await db.execute({
+        sql: 'UPDATE deliveries SET reminded = 1 WHERE announcement_id = ? AND chat_id = ?',
+        args: [row.id, row.chat_id]
+      });
+      console.log(`Rappel 20h envoyé dans ${row.chat_id} : ${row.title}`);
       await sleep(1100);
     }
   }

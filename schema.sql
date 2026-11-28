@@ -48,6 +48,8 @@ CREATE TABLE IF NOT EXISTS announcements (
   badge_urgence TEXT DEFAULT '📢 INFO',
   ai_message TEXT,
   is_relevant INTEGER DEFAULT 1,
+  is_important INTEGER DEFAULT 0,
+  event_at TEXT,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -55,5 +57,8 @@ CREATE TABLE IF NOT EXISTS deliveries (
   announcement_id INTEGER NOT NULL,
   chat_id TEXT NOT NULL,
   sent_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  message_id INTEGER,
+  pinned INTEGER DEFAULT 0,
+  reminded INTEGER DEFAULT 0,
   PRIMARY KEY (announcement_id, chat_id)
 );
