@@ -26,7 +26,11 @@ const ensureColumn = async (table, column, definition) => {
 await ensureColumn('requests', 'admin_message_id', 'INTEGER');
 await ensureColumn('requests', 'decision_notified', 'INTEGER DEFAULT 0');
 await ensureColumn('users', 'lang', "TEXT DEFAULT 'fr'");
+await ensureColumn('users', 'pending_annee', 'TEXT');
+await ensureColumn('users', 'pending_groupe', 'TEXT');
+await ensureColumn('requests', 'kind', "TEXT DEFAULT 'access'");
 await ensureColumn('targets', 'lang', "TEXT DEFAULT 'fr'");
+await ensureColumn('targets', 'bot_admin', 'INTEGER DEFAULT 1');
 await ensureColumn('announcements', 'is_important', 'INTEGER DEFAULT 0');
 await ensureColumn('announcements', 'event_at', 'TEXT');
 await ensureColumn('announcements', 'download_url', 'TEXT');

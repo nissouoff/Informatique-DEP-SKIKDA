@@ -21,6 +21,32 @@ const DICT = {
       '✅ Ton accès est actif (<b>{year} — Groupe {groupe}</b>).\n' +
       '1️⃣ Ajoute le bot en <b>administrateur</b> de ton groupe ou canal (avec le droit d\'envoyer des messages).\n' +
       '2️⃣ Tape <code>/depinfoski</code> dans ce groupe pour démarrer.',
+    already_accepted:
+      '✅ <b>Ta demande a déjà été acceptée !</b>\n' +
+      'Configuration actuelle : <b>{year} — Groupe {groupe}</b>\n\n' +
+      '{chats}\n\n' +
+      'Pour modifier la configuration : <code>/config</code>.',
+    no_admin_chats: 'Aucun groupe/canal où tu as ajouté le bot comme administrateur pour l\'instant. Ajoute-le dans un groupe, puis tape <code>/depinfoski</code>.',
+    chat_list_header: 'Groupes / canaux où tu as ajouté le bot admin :',
+    chat_group: 'groupe',
+    chat_channel: 'canal',
+    chat_running: 'en marche',
+    chat_stopped: 'arrêté',
+    config_choose_promotion:
+      '⚙️ <b>Changement de configuration</b>\nChoisis d\'abord ta nouvelle promotion :',
+    config_year_selected:
+      '✅ Nouvelle année sélectionnée : <b>{year}</b>\n\n' +
+      'Entre maintenant le <b>nouveau numéro de groupe</b> (ex: <code>4</code>) :',
+    config_request_sent:
+      '📨 <b>Demande de changement envoyée à l\'administrateur !</b>\n' +
+      '• Promotion : <b>{year}</b>\n' +
+      '• Groupe : <b>{groupe}</b>\n' +
+      '• Statut : <i>en attente d\'acceptation</i>',
+    config_pending: '⏳ Ton <b>changement de configuration</b> est toujours en attente d\'acceptation par l\'administrateur.',
+    config_not_allowed: '⚠️ Ta demande n\'est pas encore acceptée. Envoie <code>/start</code> pour demander un accès.',
+    pending_or_rejected: '🚫 Ta demande est <b>en attente ou refusée</b>. Le bot ne peut pas être lancé avant acceptation.',
+    bot_added_pending: '⏳ Le bot est ajouté, mais ton accès est en attente ou refusé. Aucune commande ne fonctionnera avant acceptation.',
+    bot_not_admin: '🚫 Le bot doit être <b>administrateur</b> de ce groupe pour fonctionner.',
     bot_activated:
       '✅ <b>Bot activé dans ce groupe !</b>\n' +
       'Configuration liée : <b>{year} — Groupe {groupe}</b>\n' +
@@ -44,8 +70,15 @@ const DICT = {
       '• Utilisateur : <b>{name}</b> ({username} / ID: <code>{uid}</code>)\n' +
       '• Promotion : <b>{year}</b>\n' +
       '• Groupe : <b>{groupe}</b>',
+    admin_config_request:
+      '⚙️ <b>Demande de changement de configuration (#{id})</b>\n' +
+      '• Utilisateur : <b>{name}</b> ({username} / ID: <code>{uid}</code>)\n' +
+      '• Nouvelle promotion : <b>{year}</b>\n' +
+      '• Nouveau groupe : <b>{groupe}</b>',
     admin_approved: '✅ Demande #{id} acceptée pour <code>{uid}</code> ({year}, Groupe {groupe}).',
+    admin_config_approved: '✅ Changement #{id} accepté pour <code>{uid}</code> ({year}, Groupe {groupe}).',
     admin_rejected: '❌ Demande #{id} refusée.',
+    admin_config_rejected: '❌ Changement #{id} refusé.',
     admin_already: 'ℹ️ Demande #{id} déjà traitée ({status}).',
     admin_accept: '✅ Accepter',
     admin_reject: '❌ Refuser',
@@ -55,15 +88,23 @@ const DICT = {
       'Pour démarrer le bot :\n' +
       '1️⃣ Ajoute <b>@depinfoski_bot</b> comme <b>administrateur</b> de ton groupe ou canal, avec l\'autorisation d\'envoyer des messages et d\'épingler des messages.\n' +
       '2️⃣ Tape <code>/depinfoski</code> dans ce groupe. Le bot répondra « DEP INFO SKI en marche » et lancera le scan des annonces.',
+    config_accepted_user:
+      '🎉 <b>Changement accepté !</b>\n' +
+      'Nouvelle configuration : <b>{year} — Groupe {groupe}</b>\n\n' +
+      'Le bot redémarre dans les groupes/canaux où tu l\'as ajouté admin.',
     rejected_user:
       '❌ <b>Ta demande n\'a pas été acceptée.</b>\n' +
       'Tu peux relancer <code>/start</code> pour soumettre une nouvelle demande.',
+    config_rejected_user:
+      '❌ <b>Changement refusé.</b>\n' +
+      'Envoie <code>/config</code> pour proposer une autre configuration.',
     reminder:
       '⏰ <b>Rappel — l\'événement approche !</b>\n' +
       '{title}\n📅 {when}\n\n' +
       'Plus que quelques heures avant le début.',
     download_button: '📎 Télécharger',
-    command_start_desc: 'Démarrer et demander un accès',
+    command_start_desc: 'Démarrer, statut ou demande d\'accès',
+    command_config_desc: 'Changer la promotion et le groupe',
     command_depinfoski_desc: 'Démarrer / relancer le scan des annonces',
     command_stopdepinfo_desc: 'Arrêter le bot dans ce groupe'
   },
@@ -87,6 +128,32 @@ const DICT = {
       '✅ Your access is active (<b>{year} — Group {groupe}</b>).\n' +
       '1️⃣ Add the bot as an <b>administrator</b> of your group or channel (with permission to send messages).\n' +
       '2️⃣ Type <code>/depinfoski</code> in that group to start.',
+    already_accepted:
+      '✅ <b>Your request has already been accepted!</b>\n' +
+      'Current configuration: <b>{year} — Group {groupe}</b>\n\n' +
+      '{chats}\n\n' +
+      'To change the configuration: <code>/config</code>.',
+    no_admin_chats: 'No group/channel where you added the bot as administrator yet. Add it to a group, then type <code>/depinfoski</code>.',
+    chat_list_header: 'Groups / channels where you added the bot as admin:',
+    chat_group: 'group',
+    chat_channel: 'channel',
+    chat_running: 'running',
+    chat_stopped: 'stopped',
+    config_choose_promotion:
+      '⚙️ <b>Configuration change</b>\nFirst choose your new year:',
+    config_year_selected:
+      '✅ New year selected: <b>{year}</b>\n\n' +
+      'Now enter the <b>new group number</b> (e.g. <code>4</code>):',
+    config_request_sent:
+      '📨 <b>Change request sent to the administrator!</b>\n' +
+      '• Year: <b>{year}</b>\n' +
+      '• Group: <b>{groupe}</b>\n' +
+      '• Status: <i>waiting for approval</i>',
+    config_pending: '⏳ Your <b>configuration change</b> is still waiting for the administrator\'s approval.',
+    config_not_allowed: '⚠️ Your request is not approved yet. Send <code>/start</code> to request access.',
+    pending_or_rejected: '🚫 Your request is <b>pending or rejected</b>. The bot cannot be started before approval.',
+    bot_added_pending: '⏳ The bot was added, but your access is pending or rejected. No command will work before approval.',
+    bot_not_admin: '🚫 The bot must be an <b>administrator</b> of this group to work.',
     bot_activated:
       '✅ <b>Bot activated in this group!</b>\n' +
       'Linked configuration: <b>{year} — Group {groupe}</b>\n' +
@@ -110,8 +177,15 @@ const DICT = {
       '• User: <b>{name}</b> ({username} / ID: <code>{uid}</code>)\n' +
       '• Year: <b>{year}</b>\n' +
       '• Group: <b>{groupe}</b>',
+    admin_config_request:
+      '⚙️ <b>Configuration change request (#{id})</b>\n' +
+      '• User: <b>{name}</b> ({username} / ID: <code>{uid}</code>)\n' +
+      '• New year: <b>{year}</b>\n' +
+      '• New group: <b>{groupe}</b>',
     admin_approved: '✅ Request #{id} approved for <code>{uid}</code> ({year}, Group {groupe}).',
+    admin_config_approved: '✅ Change #{id} approved for <code>{uid}</code> ({year}, Group {groupe}).',
     admin_rejected: '❌ Request #{id} rejected.',
+    admin_config_rejected: '❌ Change #{id} rejected.',
     admin_already: 'ℹ️ Request #{id} already handled ({status}).',
     admin_accept: '✅ Approve',
     admin_reject: '❌ Reject',
@@ -121,15 +195,23 @@ const DICT = {
       'To start the bot:\n' +
       '1️⃣ Add <b>@depinfoski_bot</b> as an <b>administrator</b> of your group or channel, with permission to send and pin messages.\n' +
       '2️⃣ Type <code>/depinfoski</code> in that group. The bot will reply "DEP INFO SKI is running" and start scanning announcements.',
+    config_accepted_user:
+      '🎉 <b>Change accepted!</b>\n' +
+      'New configuration: <b>{year} — Group {groupe}</b>\n\n' +
+      'The bot restarts in the groups/channels where you added it as admin.',
     rejected_user:
       '❌ <b>Your request was not accepted.</b>\n' +
       'You can send <code>/start</code> again to submit a new request.',
+    config_rejected_user:
+      '❌ <b>Change rejected.</b>\n' +
+      'Send <code>/config</code> to propose another configuration.',
     reminder:
       '⏰ <b>Reminder — the event is coming!</b>\n' +
       '{title}\n📅 {when}\n\n' +
       'Less than a few hours left before it starts.',
     download_button: '📎 Download',
-    command_start_desc: 'Start and request access',
+    command_start_desc: 'Start, status or request access',
+    command_config_desc: 'Change year and group',
     command_depinfoski_desc: 'Start / restart announcement scan',
     command_stopdepinfo_desc: 'Stop the bot in this group'
   },
@@ -153,6 +235,32 @@ const DICT = {
       '✅ تم تفعيل وصولك (<b>{year} — الفوج {groupe}</b>).\n' +
       '1️⃣ أضف البوت كـ <b>مسؤول</b> في مجموعتك أو قناتك (صلاحية إرسال الرسائل).\n' +
       '2️⃣ اكتب <code>/depinfoski</code> في المجموعة للتشغيل.',
+    already_accepted:
+      '✅ <b>تمت الموافقة على طلبك من قبل!</b>\n' +
+      'الإعدادات الحالية: <b>{year} — الفوج {groupe}</b>\n\n' +
+      '{chats}\n\n' +
+      'لتغيير الإعدادات: <code>/config</code>.',
+    no_admin_chats: 'لا توجد مجموعات/قنوات أضفت فيها البوت كمسؤول بعد. أضفه في مجموعة ثم اكتب <code>/depinfoski</code>.',
+    chat_list_header: 'المجموعات / القنوات التي أضفت فيها البوت مسؤولا:',
+    chat_group: 'مجموعة',
+    chat_channel: 'قناة',
+    chat_running: 'يعمل',
+    chat_stopped: 'متوقف',
+    config_choose_promotion:
+      '⚙️ <b>تغيير الإعدادات</b>\nاختر أولا السنة الدراسية الجديدة:',
+    config_year_selected:
+      '✅ تم اختيار السنة الجديدة: <b>{year}</b>\n\n' +
+      'أدخل الآن <b>رقم الفوج الجديد</b> (مثال: <code>4</code>):',
+    config_request_sent:
+      '📨 <b>تم إرسال طلب التغيير إلى المسؤول!</b>\n' +
+      '• السنة: <b>{year}</b>\n' +
+      '• الفوج: <b>{groupe}</b>\n' +
+      '• الحالة: <i>في انتظار الموافقة</i>',
+    config_pending: '⏳ لا يزال <b>تغيير الإعدادات</b> في انتظار موافقة المسؤول.',
+    config_not_allowed: '⚠️ لم تتم الموافقة على طلبك بعد. أرسل <code>/start</code> لطلب الوصول.',
+    pending_or_rejected: '🚫 طلبك <b>قيد الانتظار أو مرفوض</b>. لا يمكن تشغيل البوت قبل الموافقة.',
+    bot_added_pending: '⏳ تمت إضافة البوت، لكن وصولك قيد الانتظار أو مرفوض. لن تعمل أي أمر قبل الموافقة.',
+    bot_not_admin: '🚫 يجب أن يكون البوت <b>مسؤولا</b> في هذه المجموعة ليعمل.',
     bot_activated:
       '✅ <b>تم تفعيل البوت في هذه المجموعة!</b>\n' +
       'الإعدادات: <b>{year} — الفوج {groupe}</b>\n' +
@@ -176,8 +284,15 @@ const DICT = {
       '• المستخدم: <b>{name}</b> ({username} / المعرّف: <code>{uid}</code>)\n' +
       '• السنة: <b>{year}</b>\n' +
       '• الفوج: <b>{groupe}</b>',
+    admin_config_request:
+      '⚙️ <b>طلب تغيير الإعدادات (#{id})</b>\n' +
+      '• المستخدم: <b>{name}</b> ({username} / المعرّف: <code>{uid}</code>)\n' +
+      '• السنة الجديدة: <b>{year}</b>\n' +
+      '• الفوج الجديد: <b>{groupe}</b>',
     admin_approved: '✅ تمت الموافقة على الطلب #{id} لـ <code>{uid}</code> ({year}, الفوج {groupe}).',
+    admin_config_approved: '✅ تمت الموافقة على التغيير #{id} لـ <code>{uid}</code> ({year}, الفوج {groupe}).',
     admin_rejected: '❌ تم رفض الطلب #{id}.',
+    admin_config_rejected: '❌ تم رفض التغيير #{id}.',
     admin_already: 'ℹ️ تمت معالجة الطلب #{id} بالفعل ({status}).',
     admin_accept: '✅ موافقة',
     admin_reject: '❌ رفض',
@@ -187,15 +302,23 @@ const DICT = {
       'لتشغيل البوت:\n' +
       '1️⃣ أضف <b>@depinfoski_bot</b> كـ <b>مسؤول</b> في مجموعتك أو قناتك، مع صلاحية إرسال الرسائل وتثبيت الرسائل.\n' +
       '2️⃣ اكتب <code>/depinfoski</code> في المجموعة. سيجيب البوت "DEP INFO SKI يعمل الآن" ويبدأ فحص الإعلانات.',
+    config_accepted_user:
+      '🎉 <b>تم قبول التغيير!</b>\n' +
+      'الإعدادات الجديدة: <b>{year} — الفوج {groupe}</b>\n\n' +
+      'يعود البوت للعمل في المجموعات/القنوات التي أضفته فيها مسؤولا.',
     rejected_user:
       '❌ <b>لم تتم الموافقة على طلبك.</b>\n' +
       'يمكنك إرسال <code>/start</code> من جديد لتقديم طلب جديد.',
+    config_rejected_user:
+      '❌ <b>تم رفض التغيير.</b>\n' +
+      'أرسل <code>/config</code> لاقتراح إعدادات أخرى.',
     reminder:
       '⏰ <b>تذكير — الحدث يقترب!</b>\n' +
       '{title}\n📅 {when}\n\n' +
       'لم يتبقَّ سوى ساعات قليلة قبل البداية.',
     download_button: '📎 تحميل',
-    command_start_desc: 'التشغيل وطلب الوصول',
+    command_start_desc: 'التشغيل أو الحالة أو طلب الوصول',
+    command_config_desc: 'تغيير السنة والفوج',
     command_depinfoski_desc: 'تشغيل / إعادة تشغيل فحص الإعلانات',
     command_stopdepinfo_desc: 'إيقاف البوت في هذه المجموعة'
   }

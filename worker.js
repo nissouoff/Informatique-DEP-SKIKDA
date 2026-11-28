@@ -30,6 +30,8 @@ const SCHEMA_STATEMENTS = [
     groupe TEXT,
     status TEXT NOT NULL DEFAULT 'new',
     lang TEXT DEFAULT 'fr',
+    pending_annee TEXT,
+    pending_groupe TEXT,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
   )`,
   `CREATE TABLE IF NOT EXISTS requests (
@@ -38,6 +40,7 @@ const SCHEMA_STATEMENTS = [
     annee TEXT NOT NULL,
     groupe TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending',
+    kind TEXT DEFAULT 'access',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   )`,
   `CREATE TABLE IF NOT EXISTS targets (
@@ -49,6 +52,7 @@ const SCHEMA_STATEMENTS = [
     section TEXT NOT NULL DEFAULT '1',
     groupe TEXT NOT NULL DEFAULT '4',
     active INTEGER DEFAULT 1,
+    bot_admin INTEGER DEFAULT 1,
     lang TEXT DEFAULT 'fr'
   )`,
   `CREATE TABLE IF NOT EXISTS announcements (
@@ -101,7 +105,11 @@ async function getDb(env) {
     await ensureColumn('requests', 'admin_message_id', 'INTEGER');
     await ensureColumn('requests', 'decision_notified', 'INTEGER DEFAULT 0');
     await ensureColumn('users', 'lang', "TEXT DEFAULT 'fr'");
+    await ensureColumn('users', 'pending_annee', 'TEXT');
+    await ensureColumn('users', 'pending_groupe', 'TEXT');
+    await ensureColumn('requests', 'kind', "TEXT DEFAULT 'access'");
     await ensureColumn('targets', 'lang', "TEXT DEFAULT 'fr'");
+    await ensureColumn('targets', 'bot_admin', 'INTEGER DEFAULT 1');
     await ensureColumn('announcements', 'is_important', 'INTEGER DEFAULT 0');
     await ensureColumn('announcements', 'event_at', 'TEXT');
     await ensureColumn('announcements', 'download_url', 'TEXT');
@@ -123,6 +131,13 @@ function promotionKeyboard() {
     rows.push(row);
   }
   return { inline_keyboard: rows };
+}
+
+function escapeHtml(value) {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
 }
 
 async function tg(env, method, payload = {}) {
@@ -179,10 +194,10 @@ async function upsertUser(db, id, from) {
   });
 }
 
-async function upsertTarget(db, chat, ownerId, annee, groupe, from) {
+async function upsertTarget(db, chat, ownerId, annee, groupe, from, active = 1) {
   await db.execute({
-    sql: `INSERT INTO targets (chat_id, title, chat_type, owner_user_id, annee, section, groupe, active, lang)
-          VALUES (?, ?, ?, ?, ?, '1', ?, 1, ?)
+    sql: `INSERT INTO targets (chat_id, title, chat_type, owner_user_id, annee, section, groupe, active, bot_admin, lang)
+          VALUES (?, ?, ?, ?, ?, '1', ?, ?, 1, ?)
           ON CONFLICT(chat_id) DO UPDATE SET
             title = excluded.title,
             chat_type = excluded.chat_type,
@@ -190,7 +205,8 @@ async function upsertTarget(db, chat, ownerId, annee, groupe, from) {
             annee = excluded.annee,
             groupe = excluded.groupe,
             lang = excluded.lang,
-            active = 1`,
+            active = excluded.active,
+            bot_admin = 1`,
     args: [
       String(chat.id),
       chat.title || chat.username || String(chat.id),
@@ -198,9 +214,89 @@ async function upsertTarget(db, chat, ownerId, annee, groupe, from) {
       ownerId ? String(ownerId) : null,
       annee,
       String(groupe),
+      active,
       langOf(from)
     ]
   });
+}
+
+async function getUser(db, userId) {
+  const found = await db.execute({
+    sql: 'SELECT * FROM users WHERE user_id = ?',
+    args: [String(userId)]
+  });
+  return found.rows[0];
+}
+
+async function isApproved(db, userId) {
+  const user = userId ? await getUser(db, userId) : null;
+  return String(user?.status || '') === 'approved';
+}
+
+async function deactivateUserTargets(db, userId) {
+  await db.execute({
+    sql: 'UPDATE targets SET active = 0 WHERE owner_user_id = ?',
+    args: [String(userId)]
+  });
+}
+
+// Applique la décision admin côté Worker (immédiat) ; le workflow refait la
+// même opération de façon idempotente pour l'historique et les notifications.
+async function applyDecisionToUser(db, request, action) {
+  const userId = String(request.user_id || '');
+  const kind = request.kind || 'access';
+  const approved = action === 'approve';
+
+  if (approved) {
+    await db.execute({
+      sql: `UPDATE users SET status = 'approved', step = 'approved',
+            annee = ?, groupe = ?, pending_annee = NULL, pending_groupe = NULL,
+            updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
+      args: [String(request.annee), String(request.groupe), userId]
+    });
+    if (kind === 'config') {
+      await db.execute({
+        sql: `UPDATE targets SET annee = ?, groupe = ?, active = bot_admin
+              WHERE owner_user_id = ?`,
+        args: [String(request.annee), String(request.groupe), userId]
+      });
+    } else {
+      await db.execute({
+        sql: 'UPDATE targets SET active = bot_admin WHERE owner_user_id = ?',
+        args: [userId]
+      });
+    }
+  } else {
+    await db.execute({
+      sql: `UPDATE users SET status = 'rejected', step = 'choose_year',
+            pending_annee = NULL, pending_groupe = NULL,
+            updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
+      args: [userId]
+    });
+    await deactivateUserTargets(db, userId);
+  }
+}
+
+async function adminChatList(db, userId, lang) {
+  const found = await db.execute({
+    sql: `SELECT chat_id, title, chat_type, active FROM targets
+          WHERE owner_user_id = ? AND bot_admin = 1
+            AND chat_type IN ('group', 'supergroup', 'channel')
+          ORDER BY title`,
+    args: [String(userId)]
+  });
+  if (found.rows.length === 0) return t(lang, 'no_admin_chats');
+
+  const lines = found.rows.map((row) => {
+    const kind = row.chat_type === 'channel'
+      ? t(lang, 'chat_channel')
+      : t(lang, 'chat_group');
+    const state = Number(row.active) === 1
+      ? t(lang, 'chat_running')
+      : t(lang, 'chat_stopped');
+    return `• <b>${escapeHtml(row.title || row.chat_id)}</b> (${kind}) — ${state}`;
+  });
+  return `${t(lang, 'chat_list_header')}\n${lines.join('\n')}`;
 }
 
 async function isGroupAdmin(env, chatId, userId) {
@@ -235,18 +331,34 @@ async function handleCallback(cb, env, db) {
     const year = data.slice(5);
     if (!PROMOTIONS.includes(year)) return;
 
-    const row = await db.execute({ sql: 'SELECT * FROM users WHERE user_id = ?', args: [fromId] });
-    if (row.rows.length === 0) await upsertUser(db, fromId, cb.from);
+    const found = await db.execute({
+      sql: 'SELECT * FROM users WHERE user_id = ?',
+      args: [fromId]
+    });
+    const user = found.rows[0];
+    if (!user) await upsertUser(db, fromId, cb.from);
 
     const lang = langOf(cb.from);
-    await db.execute({
-      sql: `UPDATE users SET annee = ?, lang = ?, step = 'waiting_group', status = 'choosing_year', updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
-      args: [year, lang, fromId]
-    });
+    const isConfig = user?.step === 'config_choose_year';
+    if (isConfig) {
+      await db.execute({
+        sql: `UPDATE users SET pending_annee = ?, lang = ?, step = 'config_waiting_group',
+              status = 'configuring', updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
+        args: [year, lang, fromId]
+      });
+    } else {
+      await db.execute({
+        sql: `UPDATE users SET annee = ?, lang = ?, step = 'waiting_group',
+              status = 'choosing_year', updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
+        args: [year, lang, fromId]
+      });
+    }
 
     await tg(env, 'sendMessage', {
       chat_id: cb.message.chat.id,
-      text: t(lang, 'year_selected', { year }),
+      text: isConfig
+        ? t(lang, 'config_year_selected', { year })
+        : t(lang, 'year_selected', { year }),
       parse_mode: 'HTML'
     });
     return;
@@ -268,13 +380,11 @@ async function handleCallback(cb, env, db) {
   await removeKeyboard(env, cb);
 
   const status = action === 'approve' ? 'approved' : 'rejected';
-  await db.batch([
-    { sql: `UPDATE requests SET status = ? WHERE id = ?`, args: [status, reqId] },
-    {
-      sql: `UPDATE users SET status = ?, step = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
-      args: [status, action === 'approve' ? 'approved' : 'choose_year', String(request.user_id)]
-    }
-  ]);
+  await db.execute({
+    sql: 'UPDATE requests SET status = ? WHERE id = ?',
+    args: [status, reqId]
+  });
+  await applyDecisionToUser(db, request, action);
 
   await dispatchWorkflow(env, {
     mode: 'admin_decision',
@@ -293,23 +403,46 @@ async function handleMyChatMember(event, env, db) {
 
   if (status === 'administrator') {
     const actorId = event.from?.id;
-    const owner = await db.execute({
-      sql: 'SELECT * FROM users WHERE user_id = ?',
-      args: [String(actorId)]
-    });
-    const user = owner.rows[0];
-    if (user && user.status === 'approved' && user.annee && user.groupe) {
-      await upsertTarget(db, chat, actorId, user.annee, user.groupe, event.from);
-      const lang = langOf(event.from);
-      await tg(env, 'sendMessage', {
-        chat_id: chat.id,
-        text: t(lang, 'bot_activated', { year: user.annee, groupe: user.groupe }),
-        parse_mode: 'HTML'
-      }).catch(() => {});
+    const user = actorId ? await getUser(db, actorId) : null;
+    const approved = Boolean(
+      user && user.status === 'approved' && user.annee && user.groupe
+    );
+    const annee = approved
+      ? user.annee
+      : user?.pending_annee || user?.annee || 'licence2';
+    const groupe = approved
+      ? user.groupe
+      : user?.pending_groupe || user?.groupe || '4';
+
+    // On garde la trace de celui qui a ajouté le bot, même si sa demande
+    // n'est pas encore acceptée. Le bot reste arrêté jusqu'à acceptation.
+    await upsertTarget(
+      db,
+      chat,
+      actorId,
+      annee,
+      groupe,
+      event.from,
+      approved ? 1 : 0
+    );
+    if (actorId) {
+      await db.execute({
+        sql: 'UPDATE targets SET owner_user_id = ? WHERE chat_id = ?',
+        args: [String(actorId), String(chat.id)]
+      });
     }
+
+    const lang = langOf(event.from);
+    await tg(env, 'sendMessage', {
+      chat_id: chat.id,
+      text: approved
+        ? t(lang, 'bot_activated', { year: annee, groupe })
+        : t(lang, 'bot_added_pending'),
+      parse_mode: 'HTML'
+    }).catch(() => {});
   } else if (status === 'left' || status === 'kicked') {
     await db.execute({
-      sql: 'UPDATE targets SET active = 0 WHERE chat_id = ?',
+      sql: 'UPDATE targets SET active = 0, bot_admin = 0 WHERE chat_id = ?',
       args: [String(chat.id)]
     });
   }
@@ -330,6 +463,17 @@ async function handleDepinfo(msg, env, db) {
     return;
   }
 
+  // Tant que la demande de l'utilisateur n'est pas acceptée, aucune commande
+  // ne peut démarrer le bot, même s'il a été ajouté admin au groupe.
+  if (!(await isApproved(db, senderId))) {
+    await tg(env, 'sendMessage', {
+      chat_id: chat.id,
+      text: t(lang, 'pending_or_rejected'),
+      parse_mode: 'HTML'
+    }).catch(() => {});
+    return;
+  }
+
   let target = await db.execute({
     sql: 'SELECT * FROM targets WHERE chat_id = ?',
     args: [String(chat.id)]
@@ -337,13 +481,9 @@ async function handleDepinfo(msg, env, db) {
   let row = target.rows[0];
 
   if (!row) {
-    const owner = await db.execute({
-      sql: 'SELECT * FROM users WHERE user_id = ?',
-      args: [senderId]
-    });
-    const user = owner.rows[0];
-    if (user && user.status === 'approved' && user.annee && user.groupe) {
-      await upsertTarget(db, chat, senderId, user.annee, user.groupe, from);
+    const user = await getUser(db, senderId);
+    if (user && user.annee && user.groupe) {
+      await upsertTarget(db, chat, senderId, user.annee, user.groupe, from, 1);
       row = (
         await db.execute({
           sql: 'SELECT * FROM targets WHERE chat_id = ?',
@@ -357,6 +497,25 @@ async function handleDepinfo(msg, env, db) {
     await tg(env, 'sendMessage', {
       chat_id: chat.id,
       text: t(lang, 'group_not_active'),
+      parse_mode: 'HTML'
+    }).catch(() => {});
+    return;
+  }
+
+  const ownerId = row.owner_user_id || senderId;
+  if (!(await isApproved(db, ownerId))) {
+    await tg(env, 'sendMessage', {
+      chat_id: chat.id,
+      text: t(lang, 'pending_or_rejected'),
+      parse_mode: 'HTML'
+    }).catch(() => {});
+    return;
+  }
+
+  if (Number(row.bot_admin) !== 1) {
+    await tg(env, 'sendMessage', {
+      chat_id: chat.id,
+      text: t(lang, 'bot_not_admin'),
       parse_mode: 'HTML'
     }).catch(() => {});
     return;
@@ -423,15 +582,61 @@ async function handleStopDepinfo(msg, env, db) {
 async function handlePrivateMessage(msg, env, db) {
   const senderId = String(msg.from.id);
   const text = msg.text.trim();
+  const command = text.split(/\s+/)[0].toLowerCase();
   const chatId = msg.chat.id;
   const lang = langOf(msg.from);
 
-  if (text === '/start') {
+  if (/^\/start(@\w+)?$/.test(command)) {
     await upsertUser(db, senderId, msg.from);
+    const existing = await getUser(db, senderId);
+
+    if (
+      existing &&
+      existing.status === 'approved' &&
+      existing.annee &&
+      existing.groupe
+    ) {
+      await db.execute({
+        sql: 'UPDATE users SET lang = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?',
+        args: [lang, senderId]
+      });
+      const chats = await adminChatList(db, senderId, lang);
+      await tg(env, 'sendMessage', {
+        chat_id: chatId,
+        text: t(lang, 'already_accepted', {
+          year: existing.annee,
+          groupe: existing.groupe,
+          chats
+        }),
+        parse_mode: 'HTML'
+      });
+      return;
+    }
+
+    if (
+      existing &&
+      ['pending_approval', 'pending_config', 'configuring'].includes(existing.status)
+    ) {
+      await tg(env, 'sendMessage', {
+        chat_id: chatId,
+        text: t(
+          lang,
+          ['pending_config', 'configuring'].includes(existing.status)
+            ? 'config_pending'
+            : 'pending_approval'
+        ),
+        parse_mode: 'HTML'
+      });
+      return;
+    }
+
     await db.execute({
-      sql: `UPDATE users SET step = 'choose_year', status = 'choosing_year', annee = NULL, groupe = NULL, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
-      args: [senderId]
+      sql: `UPDATE users SET step = 'choose_year', status = 'choosing_year',
+            annee = NULL, groupe = NULL, pending_annee = NULL, pending_groupe = NULL,
+            lang = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
+      args: [lang, senderId]
     });
+    await deactivateUserTargets(db, senderId);
     await tg(env, 'sendMessage', {
       chat_id: chatId,
       text: t(lang, 'welcome'),
@@ -441,13 +646,99 @@ async function handlePrivateMessage(msg, env, db) {
     return;
   }
 
-  const found = await db.execute({ sql: 'SELECT * FROM users WHERE user_id = ?', args: [senderId] });
+  if (/^\/config(@\w+)?$/.test(command)) {
+    const existing = await getUser(db, senderId);
+    if (
+      !existing ||
+      existing.status !== 'approved' ||
+      !existing.annee ||
+      !existing.groupe
+    ) {
+      await tg(env, 'sendMessage', {
+        chat_id: chatId,
+        text: t(lang, 'config_not_allowed'),
+        parse_mode: 'HTML'
+      });
+      return;
+    }
+    await db.execute({
+      sql: `UPDATE users SET lang = ?, step = 'config_choose_year', status = 'configuring',
+            pending_annee = NULL, pending_groupe = NULL,
+            updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
+      args: [lang, senderId]
+    });
+    // Tant que le changement n'est pas accepté, le bot s'arrête partout.
+    await deactivateUserTargets(db, senderId);
+    await tg(env, 'sendMessage', {
+      chat_id: chatId,
+      text: t(lang, 'config_choose_promotion'),
+      parse_mode: 'HTML',
+      reply_markup: promotionKeyboard()
+    });
+    return;
+  }
+
+  const found = await db.execute({
+    sql: 'SELECT * FROM users WHERE user_id = ?',
+    args: [senderId]
+  });
   const user = found.rows[0];
   if (user) {
     await db.execute({
       sql: 'UPDATE users SET lang = ? WHERE user_id = ?',
       args: [lang, senderId]
     });
+  }
+
+  if (user?.step === 'config_choose_year') {
+    await tg(env, 'sendMessage', {
+      chat_id: chatId,
+      text: t(lang, 'config_choose_promotion'),
+      parse_mode: 'HTML',
+      reply_markup: promotionKeyboard()
+    });
+    return;
+  }
+
+  if (user?.step === 'config_waiting_group') {
+    const match = text.match(/^\d{1,2}$/);
+    if (!match) {
+      await tg(env, 'sendMessage', {
+        chat_id: chatId,
+        text: t(lang, 'invalid_group'),
+        parse_mode: 'HTML'
+      });
+      return;
+    }
+
+    const groupe = match[0];
+    const annee = String(user.pending_annee || user.annee || '');
+    await db.execute({
+      sql: `UPDATE users SET pending_groupe = ?, step = 'pending_config_approval',
+            status = 'pending_config', updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
+      args: [groupe, senderId]
+    });
+    await deactivateUserTargets(db, senderId);
+
+    const inserted = await db.execute({
+      sql: `INSERT INTO requests (user_id, annee, groupe, status, kind)
+            VALUES (?, ?, ?, 'pending', 'config')`,
+      args: [senderId, annee, groupe]
+    });
+
+    await tg(env, 'sendMessage', {
+      chat_id: chatId,
+      text: t(lang, 'config_request_sent', { year: annee, groupe }),
+      parse_mode: 'HTML'
+    });
+
+    await dispatchWorkflow(env, {
+      mode: 'admin_request',
+      request_id: String(inserted.lastInsertRowid),
+      user_id: senderId,
+      lang
+    });
+    return;
   }
 
   if (!user || user.step === 'choose_year' || !user.annee) {
@@ -473,11 +764,15 @@ async function handlePrivateMessage(msg, env, db) {
 
     const groupe = match[0];
     await db.execute({
-      sql: `UPDATE users SET groupe = ?, step = 'pending_approval', status = 'pending_approval', updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
+      sql: `UPDATE users SET groupe = ?, step = 'pending_approval',
+            status = 'pending_approval', updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
       args: [groupe, senderId]
     });
+    await deactivateUserTargets(db, senderId);
+
     const inserted = await db.execute({
-      sql: `INSERT INTO requests (user_id, annee, groupe, status) VALUES (?, ?, ?, 'pending')`,
+      sql: `INSERT INTO requests (user_id, annee, groupe, status, kind)
+            VALUES (?, ?, ?, 'pending', 'access')`,
       args: [senderId, String(user.annee), groupe]
     });
 
@@ -496,19 +791,33 @@ async function handlePrivateMessage(msg, env, db) {
     return;
   }
 
-  if (user.step === 'pending_approval') {
+  if (
+    user.step === 'pending_approval' ||
+    user.step === 'pending_config_approval' ||
+    ['pending_approval', 'pending_config', 'configuring'].includes(user.status)
+  ) {
     await tg(env, 'sendMessage', {
       chat_id: chatId,
-      text: t(lang, 'pending_approval'),
+      text: t(
+        lang,
+        user.step === 'pending_config_approval' || user.status === 'pending_config'
+          ? 'config_pending'
+          : 'pending_approval'
+      ),
       parse_mode: 'HTML'
     });
     return;
   }
 
   if (user.status === 'approved') {
+    const chats = await adminChatList(db, senderId, lang);
     await tg(env, 'sendMessage', {
       chat_id: chatId,
-      text: t(lang, 'access_active', { year: user.annee, groupe: user.groupe }),
+      text: t(lang, 'already_accepted', {
+        year: user.annee,
+        groupe: user.groupe,
+        chats
+      }),
       parse_mode: 'HTML'
     });
   }
@@ -569,7 +878,10 @@ export default {
       results.default.private = await setCommands(
         env,
         { type: 'all_private_chats' },
-        [{ command: 'start', description: t('fr', 'command_start_desc') }]
+        [
+          { command: 'start', description: t('fr', 'command_start_desc') },
+          { command: 'config', description: t('fr', 'command_config_desc') }
+        ]
       );
       results.default.group = await setCommands(
         env,
@@ -590,7 +902,10 @@ export default {
         results[lang].private = await setCommands(
           env,
           { type: 'all_private_chats', language_code: lang },
-          [{ command: 'start', description: t(lang, 'command_start_desc') }]
+          [
+            { command: 'start', description: t(lang, 'command_start_desc') },
+            { command: 'config', description: t(lang, 'command_config_desc') }
+          ]
         );
         results[lang].group = await setCommands(
           env,

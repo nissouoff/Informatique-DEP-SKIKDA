@@ -12,6 +12,8 @@ CREATE TABLE IF NOT EXISTS users (
   groupe TEXT,
   status TEXT NOT NULL DEFAULT 'new',
   lang TEXT DEFAULT 'fr',
+  pending_annee TEXT,
+  pending_groupe TEXT,
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -21,6 +23,7 @@ CREATE TABLE IF NOT EXISTS requests (
   annee TEXT NOT NULL,
   groupe TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending',
+  kind TEXT DEFAULT 'access',
   admin_message_id INTEGER,
   decision_notified INTEGER DEFAULT 0,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -35,6 +38,7 @@ CREATE TABLE IF NOT EXISTS targets (
   section TEXT NOT NULL DEFAULT '1',
   groupe TEXT NOT NULL DEFAULT '4',
   active INTEGER DEFAULT 1,
+  bot_admin INTEGER DEFAULT 1,
   lang TEXT DEFAULT 'fr'
 );
 

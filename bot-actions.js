@@ -74,7 +74,11 @@ async function ensureSchema() {
   await ensureColumn('requests', 'admin_message_id', 'INTEGER');
   await ensureColumn('requests', 'decision_notified', 'INTEGER DEFAULT 0');
   await ensureColumn('users', 'lang', "TEXT DEFAULT 'fr'");
+  await ensureColumn('users', 'pending_annee', 'TEXT');
+  await ensureColumn('users', 'pending_groupe', 'TEXT');
+  await ensureColumn('requests', 'kind', "TEXT DEFAULT 'access'");
   await ensureColumn('targets', 'lang', "TEXT DEFAULT 'fr'");
+  await ensureColumn('targets', 'bot_admin', 'INTEGER DEFAULT 1');
   await ensureColumn('announcements', 'is_important', 'INTEGER DEFAULT 0');
   await ensureColumn('announcements', 'event_at', 'TEXT');
   await ensureColumn('announcements', 'download_url', 'TEXT');
@@ -583,7 +587,9 @@ async function managePinnedMessages() {
     FROM deliveries d
     JOIN announcements a ON a.id = d.announcement_id
     JOIN targets tg ON tg.chat_id = d.chat_id
-    WHERE d.pinned = 1 AND tg.active = 1
+    JOIN users u ON u.user_id = tg.owner_user_id
+    WHERE d.pinned = 1 AND tg.active = 1 AND tg.bot_admin = 1
+      AND u.status = 'approved'
   `);
 
   const now = Date.now();
@@ -673,16 +679,22 @@ async function notifyAdmin() {
 
   const sent = await tgCall('sendMessage', {
     chat_id: ADMIN_CHAT_ID,
-    text: t(adminLang, 'admin_request', {
-      id: request.id,
-      name: user.full_name || t(adminLang, 'no_username'),
-      username: user.username
-        ? '@' + user.username
-        : t(adminLang, 'no_username'),
-      uid: request.user_id,
-      year: request.annee,
-      groupe: request.groupe
-    }),
+    text: t(
+      adminLang,
+      (request.kind || 'access') === 'config'
+        ? 'admin_config_request'
+        : 'admin_request',
+      {
+        id: request.id,
+        name: user.full_name || t(adminLang, 'no_username'),
+        username: user.username
+          ? '@' + user.username
+          : t(adminLang, 'no_username'),
+        uid: request.user_id,
+        year: request.annee,
+        groupe: request.groupe
+      }
+    ),
     parse_mode: 'HTML',
     reply_markup: {
       inline_keyboard: [
@@ -745,14 +757,45 @@ async function applyAdminDecision() {
   const userLang = normalizeLang(recipient.rows[0]?.lang || LANG);
   const approved = ACTION === 'approve';
   const status = approved ? 'approved' : 'rejected';
+  const kind = request.kind || 'access';
+  const isConfig = kind === 'config';
 
-  await db.batch([
-    { sql: 'UPDATE requests SET status = ? WHERE id = ?', args: [status, REQUEST_ID] },
-    {
-      sql: `UPDATE users SET status = ?, step = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
-      args: [status, approved ? 'approved' : 'choose_year', userId]
+  await db.execute({
+    sql: 'UPDATE requests SET status = ? WHERE id = ?',
+    args: [status, REQUEST_ID]
+  });
+
+  if (approved) {
+    await db.execute({
+      sql: `UPDATE users SET status = 'approved', step = 'approved',
+            annee = ?, groupe = ?, pending_annee = NULL, pending_groupe = NULL,
+            updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
+      args: [String(request.annee), String(request.groupe), userId]
+    });
+    if (isConfig) {
+      await db.execute({
+        sql: `UPDATE targets SET annee = ?, groupe = ?, active = bot_admin
+              WHERE owner_user_id = ?`,
+        args: [String(request.annee), String(request.groupe), userId]
+      });
+    } else {
+      await db.execute({
+        sql: 'UPDATE targets SET active = bot_admin WHERE owner_user_id = ?',
+        args: [userId]
+      });
     }
-  ]);
+  } else {
+    await db.execute({
+      sql: `UPDATE users SET status = 'rejected', step = 'choose_year',
+            pending_annee = NULL, pending_groupe = NULL,
+            updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
+      args: [userId]
+    });
+    await db.execute({
+      sql: 'UPDATE targets SET active = 0 WHERE owner_user_id = ?',
+      args: [userId]
+    });
+  }
 
   if (ADMIN_CHAT_ID) {
     const msgRow = await db.execute({
@@ -771,13 +814,19 @@ async function applyAdminDecision() {
     await tgCall('sendMessage', {
       chat_id: ADMIN_CHAT_ID,
       text: approved
-        ? t(LANG, 'admin_approved', {
-            id: REQUEST_ID,
-            uid: userId,
-            year: request.annee,
-            groupe: request.groupe
-          })
-        : t(LANG, 'admin_rejected', { id: REQUEST_ID }),
+        ? t(
+            LANG,
+            isConfig ? 'admin_config_approved' : 'admin_approved',
+            {
+              id: REQUEST_ID,
+              uid: userId,
+              year: request.annee,
+              groupe: request.groupe
+            }
+          )
+        : t(LANG, isConfig ? 'admin_config_rejected' : 'admin_rejected', {
+            id: REQUEST_ID
+          }),
       parse_mode: 'HTML'
     });
   }
@@ -785,11 +834,15 @@ async function applyAdminDecision() {
   await tgCall('sendMessage', {
     chat_id: userId,
     text: approved
-      ? t(userLang, 'accepted_user', {
-          year: request.annee,
-          groupe: request.groupe
-        })
-      : t(userLang, 'rejected_user'),
+      ? t(
+          userLang,
+          isConfig ? 'config_accepted_user' : 'accepted_user',
+          {
+            year: request.annee,
+            groupe: request.groupe
+          }
+        )
+      : t(userLang, isConfig ? 'config_rejected_user' : 'rejected_user'),
     parse_mode: 'HTML'
   });
 
@@ -807,14 +860,30 @@ async function scrapeForChat() {
     args: [CHAT_ID]
   });
   const target = found.rows[0];
-  if (!target || target.active !== 1) return;
+  if (
+    !target ||
+    Number(target.active) !== 1 ||
+    Number(target.bot_admin) !== 1
+  ) return;
+
+  const owner = target.owner_user_id
+    ? await db.execute({
+        sql: 'SELECT status FROM users WHERE user_id = ?',
+        args: [String(target.owner_user_id)]
+      })
+    : null;
+  if (String(owner?.rows[0]?.status || '') !== 'approved') return;
 
   await syncAndSendForTargets([target]);
   console.log(`Scraping terminé pour ${target.title || CHAT_ID}.`);
 }
 
 async function scheduledRun() {
-  const found = await db.execute('SELECT * FROM targets WHERE active = 1');
+  const found = await db.execute(`
+    SELECT tg.* FROM targets tg
+    JOIN users u ON u.user_id = tg.owner_user_id
+    WHERE tg.active = 1 AND tg.bot_admin = 1 AND u.status = 'approved'
+  `);
   await syncAndSendForTargets(found.rows);
   console.log(`Scraping planifié terminé (${found.rows.length} groupe(s)).`);
 }
