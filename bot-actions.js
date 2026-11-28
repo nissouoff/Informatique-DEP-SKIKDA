@@ -501,9 +501,9 @@ async function syncAndSendForTargets(targetList) {
 // Épingle : on retire les messages importants une fois l'événement passé,
 // et on envoie un rappel 20h avant l'événement (une seule fois).
 async function managePinnedMessages() {
-  const rows = await db.execute(`
+  const { rows } = await db.execute(`
     SELECT d.chat_id, d.message_id, d.pinned, d.reminded,
-           a.id, a.title, a.event_at
+           a.id AS announcement_id, a.title, a.event_at
     FROM deliveries d
     JOIN announcements a ON a.id = d.announcement_id
     WHERE d.pinned = 1
@@ -527,7 +527,7 @@ async function managePinnedMessages() {
       }
       await db.execute({
         sql: 'UPDATE deliveries SET pinned = 0 WHERE announcement_id = ? AND chat_id = ?',
-        args: [row.id, row.chat_id]
+        args: [row.announcement_id, row.chat_id]
       });
       continue;
     }
@@ -558,7 +558,7 @@ async function managePinnedMessages() {
       });
       await db.execute({
         sql: 'UPDATE deliveries SET reminded = 1 WHERE announcement_id = ? AND chat_id = ?',
-        args: [row.id, row.chat_id]
+        args: [row.announcement_id, row.chat_id]
       });
       console.log(`Rappel 20h envoyé dans ${row.chat_id} : ${row.title}`);
       await sleep(1100);
