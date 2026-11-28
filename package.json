@@ -9,17 +9,11 @@
   "keywords": [],
   "author": "",
   "license": "ISC",
-  "devEngines": {
-    "packageManager": {
-      "name": "pnpm",
-      "version": "^11.22.0",
-      "onFail": "download"
-    }
-  },
   "type": "module",
   "dependencies": {
     "@openrouter/sdk": "^1.5.142",
     "axios": "^1.21.1",
+    "better-sqlite3": "^13.2.0",
     "cheerio": "^1.2.0"
   }
 }

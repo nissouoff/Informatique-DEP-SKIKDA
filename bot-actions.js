@@ -261,7 +261,7 @@ Réponds UNIQUEMENT avec un tableau JSON :
   return extractJsonArray(raw);
 }
 
-async function main() {
+async function runBot() {
   await processTelegramUpdates();
 
   const activeTargets = db.prepare('SELECT * FROM targets WHERE active = 1').all();
@@ -332,6 +332,15 @@ async function main() {
       markSent.run(ad.id, target.chat_id);
       console.log(`Envoyé à ${target.title} : ${ad.title}`);
     }
+  }
+}
+
+async function main() {
+  try {
+    await runBot();
+  } finally {
+    // Force le checkpoint WAL dans depinfo.sqlite avant la fin du job GitHub Actions
+    db.close();
   }
 }
 
