@@ -2,17 +2,44 @@ name: DepInfo Skikda Bot
 
 on:
   schedule:
-    - cron: '*/2 * * * *' # Exécution automatique toutes les 2 minutes
-  workflow_dispatch:       # Permet aussi de le lancer manuellement en 1 clic
+    - cron: '*/2 * * * *' # Rattrapage périodique des annonces
+  workflow_dispatch:       # Déclenché en direct par le Worker Cloudflare
+    inputs:
+      mode:
+        description: 'Mode: admin_request | admin_decision | scrape | scheduled'
+        required: true
+        default: 'scheduled'
+        type: choice
+        options:
+          - scheduled
+          - admin_request
+          - admin_decision
+          - scrape
+      action:
+        description: 'approve ou reject (admin_decision)'
+        required: false
+        type: string
+      request_id:
+        description: 'ID de la demande'
+        required: false
+        type: string
+      user_id:
+        description: 'ID Telegram de l utilisateur'
+        required: false
+        type: string
+      chat_id:
+        description: 'ID du groupe/canal (scrape)'
+        required: false
+        type: string
 
 permissions:
-  contents: write          # Nécessaire pour sauvegarder depinfo.sqlite dans le repo
+  contents: read
 
 jobs:
   run-bot:
     runs-on: ubuntu-latest
     steps:
-      - name: Récupérer le code et la base SQLite
+      - name: Récupérer le code
         uses: actions/checkout@v4
 
       - name: Installer Node.js
@@ -21,20 +48,18 @@ jobs:
           node-version: '22'
 
       - name: Installer les dépendances
-        run: npm install axios cheerio better-sqlite3 @openrouter/sdk
+        run: npm install axios cheerio @openrouter/sdk @libsql/client
 
-      - name: Exécuter le bot
+      - name: Exécuter le job demandé
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          MODE: ${{ inputs.mode || 'scheduled' }}
+          ACTION: ${{ inputs.action || '' }}
+          REQUEST_ID: ${{ inputs.request_id || '' }}
+          USER_ID: ${{ inputs.user_id || '' }}
+          CHAT_ID: ${{ inputs.chat_id || '' }}
         run: node bot-actions.js
-
-      - name: Sauvegarder depinfo.sqlite
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add depinfo.sqlite
-          git diff --staged --quiet || git commit -m "chore: update sqlite state"
-          git push
-

@@ -1,0 +1,6 @@
+name = "depinfo-skikda-bot"
+main = "worker.js"
+compatibility_date = "2026-11-28"
+
+[observability]
+enabled = true

@@ -1,0 +1,57 @@
+CREATE TABLE IF NOT EXISTS state (
+  key TEXT PRIMARY KEY,
+  value TEXT
+);
+
+CREATE TABLE IF NOT EXISTS users (
+  user_id TEXT PRIMARY KEY,
+  username TEXT,
+  full_name TEXT,
+  step TEXT NOT NULL DEFAULT 'choose_year',
+  annee TEXT,
+  groupe TEXT,
+  status TEXT NOT NULL DEFAULT 'new',
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL,
+  annee TEXT NOT NULL,
+  groupe TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS targets (
+  chat_id TEXT PRIMARY KEY,
+  title TEXT,
+  chat_type TEXT,
+  owner_user_id TEXT,
+  annee TEXT NOT NULL DEFAULT 'licence2',
+  section TEXT NOT NULL DEFAULT '1',
+  groupe TEXT NOT NULL DEFAULT '4',
+  active INTEGER DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS announcements (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  hash TEXT UNIQUE NOT NULL,
+  annee TEXT NOT NULL,
+  author TEXT,
+  published_date TEXT,
+  title TEXT,
+  body TEXT,
+  priority_score INTEGER DEFAULT 50,
+  badge_urgence TEXT DEFAULT '📢 INFO',
+  ai_message TEXT,
+  is_relevant INTEGER DEFAULT 1,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS deliveries (
+  announcement_id INTEGER NOT NULL,
+  chat_id TEXT NOT NULL,
+  sent_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (announcement_id, chat_id)
+);

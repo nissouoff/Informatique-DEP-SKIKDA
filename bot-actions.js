@@ -1,132 +1,46 @@
 import axios from 'axios';
 import * as cheerio from 'cheerio';
 import crypto from 'crypto';
-import Database from 'better-sqlite3';
+import { readFileSync } from 'node:fs';
+import { createClient } from '@libsql/client';
 import { OpenRouter } from '@openrouter/sdk';
 
 const TARGET_URL = 'https://depinfoskikda.com/';
 const TELEGRAM_TOKEN = process.env.TELEGRAM_TOKEN;
 const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY;
-// Renseigne ton ID Telegram numérique (ex: "123456789") dans ADMIN_CHAT_ID sur GitHub Secrets
-const ADMIN_CHAT_ID = process.env.ADMIN_CHAT_ID || '';
+const ADMIN_CHAT_ID = process.env.ADMIN_CHAT_ID;
+
+const MODE = process.env.MODE || 'scheduled';
+const ACTION = process.env.ACTION || '';
+const REQUEST_ID = process.env.REQUEST_ID ? Number(process.env.REQUEST_ID) : null;
+const USER_ID = process.env.USER_ID || '';
+const CHAT_ID = process.env.CHAT_ID || '';
 
 if (!TELEGRAM_TOKEN || !OPENROUTER_API_KEY) {
   throw new Error('Variables TELEGRAM_TOKEN et OPENROUTER_API_KEY manquantes.');
 }
+if (!process.env.TURSO_DATABASE_URL || !process.env.TURSO_AUTH_TOKEN) {
+  throw new Error('Variables TURSO_DATABASE_URL et TURSO_AUTH_TOKEN manquantes.');
+}
 
 const TG_API = `https://api.telegram.org/bot${TELEGRAM_TOKEN}`;
 const openrouter = new OpenRouter({ apiKey: OPENROUTER_API_KEY });
-
-const PROMOTIONS = [
-  'licence1',
-  'licence2',
-  'licence3_isil',
-  'licence3_si',
-  'master1_ds',
-  'master1_glaa',
-  'master1_ia',
-  'master1_isi',
-  'master1_rsd',
-  'master1_si',
-  'master2_glaa',
-  'master2_ia',
-  'master2_isi',
-  'master2_rsd',
-  'master2_si'
-];
-
-function buildPromotionKeyboard() {
-  const rows = [];
-  for (let i = 0; i < PROMOTIONS.length; i += 2) {
-    const row = [
-      {
-        text: PROMOTIONS[i],
-        callback_data: `year:${PROMOTIONS[i]}`
-      }
-    ];
-    if (PROMOTIONS[i + 1]) {
-      row.push({
-        text: PROMOTIONS[i + 1],
-        callback_data: `year:${PROMOTIONS[i + 1]}`
-      });
-    }
-    rows.push(row);
-  }
-  return { inline_keyboard: rows };
-}
+const db = createClient({
+  url: process.env.TURSO_DATABASE_URL,
+  authToken: process.env.TURSO_AUTH_TOKEN
+});
 
 async function tgCall(method, payload = {}) {
   const { data } = await axios.post(`${TG_API}/${method}`, payload);
   return data.result;
 }
 
-function initDatabase(db) {
-  db.pragma('journal_mode = WAL');
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS state (
-      key TEXT PRIMARY KEY,
-      value TEXT
-    );
-
-    CREATE TABLE IF NOT EXISTS users (
-      user_id TEXT PRIMARY KEY,
-      username TEXT,
-      full_name TEXT,
-      step TEXT NOT NULL DEFAULT 'choose_year',
-      annee TEXT,
-      groupe TEXT,
-      status TEXT NOT NULL DEFAULT 'new',
-      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
-
-    CREATE TABLE IF NOT EXISTS requests (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id TEXT NOT NULL,
-      annee TEXT NOT NULL,
-      groupe TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'pending',
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
-
-    CREATE TABLE IF NOT EXISTS targets (
-      chat_id TEXT PRIMARY KEY,
-      title TEXT,
-      chat_type TEXT,
-      owner_user_id TEXT,
-      annee TEXT NOT NULL DEFAULT 'licence2',
-      section TEXT NOT NULL DEFAULT '1',
-      groupe TEXT NOT NULL DEFAULT '4',
-      active INTEGER DEFAULT 1
-    );
-
-    CREATE TABLE IF NOT EXISTS announcements (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      hash TEXT UNIQUE NOT NULL,
-      annee TEXT NOT NULL,
-      author TEXT,
-      published_date TEXT,
-      title TEXT,
-      body TEXT,
-      priority_score INTEGER DEFAULT 50,
-      badge_urgence TEXT DEFAULT '📢 INFO',
-      ai_message TEXT,
-      is_relevant INTEGER DEFAULT 1,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
-
-    CREATE TABLE IF NOT EXISTS deliveries (
-      announcement_id INTEGER NOT NULL,
-      chat_id TEXT NOT NULL,
-      sent_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (announcement_id, chat_id)
-    );
-  `);
-
-  // Migration : ajoute les colonnes manquantes aux bases créées par les versions précédentes
-  const targetColumns = db.prepare('PRAGMA table_info(targets)').all().map((col) => col.name);
-  if (!targetColumns.includes('owner_user_id')) {
-    db.exec('ALTER TABLE targets ADD COLUMN owner_user_id TEXT');
-  }
+async function ensureSchema() {
+  const statements = readFileSync(new URL('./schema.sql', import.meta.url), 'utf8')
+    .split(';')
+    .map((sql) => sql.trim())
+    .filter(Boolean);
+  for (const sql of statements) await db.execute(sql);
 }
 
 function makeHash(annee, author, publishedDate, title, body) {
@@ -214,7 +128,7 @@ async function analyzeWithAI(newAds, cfg) {
   const prompt = `
 Tu es le bot officiel du Département d'Informatique de Skikda.
 Date d'aujourd'hui : ${todayStr}.
-Cible : Année = ${cfg.annee}, Section = ${cfg.section || '1'}, Groupe = ${cfg.groupe}.
+Cible : Année = ${cfg.annee}, Section = ${cfg.section || '1'}, Groupe = ${cfg.groupe || '4'}.
 
 Nouvelles annonces non encore vues :
 ${JSON.stringify(newAds, null, 2)}
@@ -244,16 +158,8 @@ Réponds UNIQUEMENT avec un tableau JSON :
   return extractJsonArray(raw);
 }
 
-async function syncAndSendForTargets(db, targetList) {
+async function syncAndSendForTargets(targetList) {
   if (!targetList || targetList.length === 0) return;
-
-  const checkExists = db.prepare('SELECT id FROM announcements WHERE hash = ?');
-  const insertAd = db.prepare(`
-    INSERT OR IGNORE INTO announcements
-      (hash, annee, author, published_date, title, body, priority_score, badge_urgence, ai_message, is_relevant)
-    VALUES
-      (@hash, @annee, @author, @published_date, @title, @body, @priority_score, @badge_urgence, @ai_message, @is_relevant)
-  `);
 
   const uniqueConfigs = new Map();
   for (const t of targetList) {
@@ -263,421 +169,206 @@ async function syncAndSendForTargets(db, targetList) {
 
   for (const cfg of uniqueConfigs.values()) {
     const scraped = await scrapeByYear(cfg.annee);
-    const unseen = scraped.filter((item) => !checkExists.get(item.hash));
+    const unseen = [];
+    for (const item of scraped) {
+      const exists = await db.execute({
+        sql: 'SELECT id FROM announcements WHERE hash = ?',
+        args: [item.hash]
+      });
+      if (exists.rows.length === 0) unseen.push(item);
+    }
 
-    if (unseen.length > 0) {
-      const aiResults = await analyzeWithAI(unseen, cfg);
-      const aiMap = new Map(aiResults.map((r) => [r.hash, r]));
+    if (unseen.length === 0) continue;
 
-      for (const item of unseen) {
-        const ai = aiMap.get(item.hash) || {};
-        insertAd.run({
-          hash: item.hash,
-          annee: item.annee,
-          author: item.author,
-          published_date: item.publishedDate,
-          title: item.title,
-          body: item.body,
-          priority_score: Number(ai.priority_score) || 50,
-          badge_urgence: ai.badge_urgence || '📢 INFO',
-          ai_message: ai.ai_message || `📌 <b>${item.title}</b>\n\n${item.body}`,
-          is_relevant: ai.is_relevant === false ? 0 : 1
-        });
-      }
+    const aiResults = await analyzeWithAI(unseen, cfg);
+    const aiMap = new Map(aiResults.map((r) => [r.hash, r]));
+
+    for (const item of unseen) {
+      const ai = aiMap.get(item.hash) || {};
+      await db.execute({
+        sql: `
+          INSERT OR IGNORE INTO announcements
+            (hash, annee, author, published_date, title, body, priority_score, badge_urgence, ai_message, is_relevant)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `,
+        args: [
+          item.hash,
+          item.annee,
+          item.author,
+          item.publishedDate,
+          item.title,
+          item.body,
+          Number(ai.priority_score) || 50,
+          ai.badge_urgence || '📢 INFO',
+          ai.ai_message || `📌 <b>${item.title}</b>\n\n${item.body}`,
+          ai.is_relevant === false ? 0 : 1
+        ]
+      });
     }
   }
 
-  const findPending = db.prepare(`
-    SELECT a.* FROM announcements a
-    WHERE a.annee = ? AND a.is_relevant = 1
-      AND NOT EXISTS (
-        SELECT 1 FROM deliveries d WHERE d.announcement_id = a.id AND d.chat_id = ?
-      )
-    ORDER BY a.priority_score DESC, a.id DESC
-  `);
-  const markSent = db.prepare(
-    'INSERT OR IGNORE INTO deliveries (announcement_id, chat_id) VALUES (?, ?)'
-  );
-
   for (const target of targetList) {
-    const pending = findPending.all(target.annee, target.chat_id);
-    for (const ad of pending) {
+    const pending = await db.execute({
+      sql: `
+        SELECT a.* FROM announcements a
+        WHERE a.annee = ? AND a.is_relevant = 1
+          AND NOT EXISTS (
+            SELECT 1 FROM deliveries d
+            WHERE d.announcement_id = a.id AND d.chat_id = ?
+          )
+        ORDER BY a.priority_score DESC, a.id DESC
+      `,
+      args: [String(target.annee), String(target.chat_id)]
+    });
+
+    for (const ad of pending.rows) {
       await tgCall('sendMessage', {
-        chat_id: target.chat_id,
+        chat_id: String(target.chat_id),
         text: ad.ai_message,
         parse_mode: 'HTML',
         disable_web_page_preview: true
       });
-      markSent.run(ad.id, target.chat_id);
-    }
-  }
-}
-
-async function processUpdates(db) {
-  const row = db.prepare("SELECT value FROM state WHERE key = 'tg_offset'").get();
-  let offset = row ? Number(row.value) : 0;
-
-  const updates = await tgCall('getUpdates', {
-    offset,
-    timeout: 1,
-    allowed_updates: ['message', 'channel_post', 'callback_query', 'my_chat_member']
-  });
-
-  console.log(`getUpdates : ${updates?.length || 0} mise(s) à jour récupérée(s)`);
-  if (!updates || updates.length === 0) return;
-
-  const getUser = db.prepare('SELECT * FROM users WHERE user_id = ?');
-  const upsertUser = db.prepare(`
-    INSERT INTO users (user_id, username, full_name, step, status)
-    VALUES (@user_id, @username, @full_name, @step, @status)
-    ON CONFLICT(user_id) DO UPDATE SET
-      username = excluded.username,
-      full_name = excluded.full_name,
-      updated_at = CURRENT_TIMESTAMP
-  `);
-
-  const upsertTarget = db.prepare(`
-    INSERT INTO targets (chat_id, title, chat_type, owner_user_id, annee, section, groupe, active)
-    VALUES (@chat_id, @title, @chat_type, @owner_user_id, @annee, @section, @groupe, @active)
-    ON CONFLICT(chat_id) DO UPDATE SET
-      title = excluded.title,
-      chat_type = excluded.chat_type,
-      owner_user_id = COALESCE(excluded.owner_user_id, targets.owner_user_id),
-      annee = excluded.annee,
-      groupe = excluded.groupe,
-      active = excluded.active
-  `);
-
-  for (const upd of updates) {
-    offset = Math.max(offset, upd.update_id + 1);
-
-    // 1. Clic sur bouton inline (choix année ou validation admin)
-    if (upd.callback_query) {
-      const cq = upd.callback_query;
-      const data = cq.data || '';
-      const fromId = String(cq.from.id);
-
-      await tgCall('answerCallbackQuery', { callback_query_id: cq.id }).catch(() => {});
-
-      if (data.startsWith('year:')) {
-        const chosenYear = data.replace('year:', '');
-        if (!PROMOTIONS.includes(chosenYear)) continue;
-
-        const existing = getUser.get(fromId);
-        if (!existing) {
-          upsertUser.run({
-            user_id: fromId,
-            username: cq.from.username || null,
-            full_name: [cq.from.first_name, cq.from.last_name].filter(Boolean).join(' '),
-            step: 'waiting_group',
-            status: 'pending_setup'
-          });
-        }
-
-        db.prepare(`
-          UPDATE users
-          SET annee = ?, step = 'waiting_group', updated_at = CURRENT_TIMESTAMP
-          WHERE user_id = ?
-        `).run(chosenYear, fromId);
-
-        await tgCall('sendMessage', {
-          chat_id: cq.message.chat.id,
-          text:
-            `✅ Année sélectionnée : <b>${chosenYear}</b>\n\n` +
-            `Maintenant, entre ton <b>numéro de groupe</b> (ex: <code>4</code>) :`,
-          parse_mode: 'HTML'
-        });
-      } else if (data.startsWith('approve:') || data.startsWith('reject:')) {
-        const [action, reqIdStr] = data.split(':');
-        const reqId = Number(reqIdStr);
-        const reqRow = db.prepare('SELECT * FROM requests WHERE id = ?').get(reqId);
-
-        if (!reqRow || reqRow.status !== 'pending') {
-          await tgCall('sendMessage', {
-            chat_id: cq.message.chat.id,
-            text: 'ℹ️ Cette demande a déjà été traitée.'
-          });
-          continue;
-        }
-
-        if (action === 'approve') {
-          db.prepare("UPDATE requests SET status = 'approved' WHERE id = ?").run(reqId);
-          db.prepare(
-            "UPDATE users SET status = 'approved', step = 'approved', updated_at = CURRENT_TIMESTAMP WHERE user_id = ?"
-          ).run(reqRow.user_id);
-
-          await tgCall('sendMessage', {
-            chat_id: cq.message.chat.id,
-            text: `✅ Demande #${reqId} acceptée pour l'utilisateur <code>${reqRow.user_id}</code> (${reqRow.annee}, Groupe ${reqRow.groupe}).`,
-            parse_mode: 'HTML'
-          });
-
-          await tgCall('sendMessage', {
-            chat_id: reqRow.user_id,
-            text:
-              `🎉 <b>Ta demande a été acceptée !</b>\n` +
-              `Configuration validée : <b>${reqRow.annee} — Groupe ${reqRow.groupe}</b>\n\n` +
-              `Ajoute maintenant le bot en <b>administrateur</b> de ton groupe ou canal, puis envoie <code>/depinfo</code> dans le groupe pour démarrer.`,
-            parse_mode: 'HTML'
-          });
-        } else {
-          db.prepare("UPDATE requests SET status = 'rejected' WHERE id = ?").run(reqId);
-          db.prepare(
-            "UPDATE users SET status = 'rejected', step = 'choose_year', updated_at = CURRENT_TIMESTAMP WHERE user_id = ?"
-          ).run(reqRow.user_id);
-
-          await tgCall('sendMessage', {
-            chat_id: cq.message.chat.id,
-            text: `❌ Demande #${reqId} refusée.`,
-            parse_mode: 'HTML'
-          });
-
-          await tgCall('sendMessage', {
-            chat_id: reqRow.user_id,
-            text:
-              `❌ <b>Ta demande n'a pas été acceptée.</b>\n` +
-              `Tu peux relancer <code>/start</code> si tu souhaites soumettre une nouvelle demande.`,
-            parse_mode: 'HTML'
-          });
-        }
-      }
-      continue;
-    }
-
-    // 2. Ajout / promotion du bot dans un groupe ou canal
-    if (upd.my_chat_member) {
-      const chat = upd.my_chat_member.chat;
-      const actor = upd.my_chat_member.from;
-      const newStatus = upd.my_chat_member.new_chat_member?.status;
-
-      if (chat.type !== 'private' && newStatus === 'administrator') {
-        const owner = actor ? getUser.get(String(actor.id)) : null;
-        if (owner && owner.status === 'approved' && owner.annee && owner.groupe) {
-          upsertTarget.run({
-            chat_id: String(chat.id),
-            title: chat.title || String(chat.id),
-            chat_type: chat.type,
-            owner_user_id: String(actor.id),
-            annee: owner.annee,
-            section: '1',
-            groupe: owner.groupe,
-            active: 1
-          });
-
-          await tgCall('sendMessage', {
-            chat_id: chat.id,
-            text:
-              `✅ <b>Bot activé dans ce groupe !</b>\n` +
-              `Configuration liée : <b>${owner.annee} — Groupe ${owner.groupe}</b>\n` +
-              `Tape <code>/depinfo</code> pour récupérer et envoyer les annonces.`,
-            parse_mode: 'HTML'
-          }).catch(() => {});
-        }
-      } else if (chat.type !== 'private' && ['left', 'kicked'].includes(newStatus)) {
-        db.prepare('UPDATE targets SET active = 0 WHERE chat_id = ?').run(String(chat.id));
-      }
-      continue;
-    }
-
-    // 3. Messages privés ou de groupe/canal
-    const msg = upd.message || upd.channel_post;
-    if (!msg || !msg.text) continue;
-
-    const chat = msg.chat;
-    const text = msg.text.trim();
-    const senderId = msg.from ? String(msg.from.id) : String(chat.id);
-
-    // Commande /depinfo dans un groupe ou canal
-    if (chat.type !== 'private' && text.startsWith('/depinfo')) {
-      let target = db.prepare('SELECT * FROM targets WHERE chat_id = ?').get(String(chat.id));
-      const owner = getUser.get(senderId);
-
-      if (!target && owner && owner.status === 'approved' && owner.annee && owner.groupe) {
-        upsertTarget.run({
-          chat_id: String(chat.id),
-          title: chat.title || String(chat.id),
-          chat_type: chat.type,
-          owner_user_id: senderId,
-          annee: owner.annee,
-          section: '1',
-          groupe: owner.groupe,
-          active: 1
-        });
-        target = db.prepare('SELECT * FROM targets WHERE chat_id = ?').get(String(chat.id));
-      }
-
-      if (!target || target.active !== 1) {
-        await tgCall('sendMessage', {
-          chat_id: chat.id,
-          text:
-            `⚠️ Ce groupe n'est pas encore activé ou la demande de l'utilisateur n'a pas encore été acceptée par l'admin.`,
-          parse_mode: 'HTML'
-        });
-        continue;
-      }
-
-      await tgCall('sendMessage', {
-        chat_id: chat.id,
-        text: `⏳ Recherche des annonces pour <b>${target.annee} — Groupe ${target.groupe}</b>...`,
-        parse_mode: 'HTML'
+      await db.execute({
+        sql: 'INSERT OR IGNORE INTO deliveries (announcement_id, chat_id) VALUES (?, ?)',
+        args: [ad.id, String(target.chat_id)]
       });
-
-      await syncAndSendForTargets(db, [target]);
-      continue;
+      console.log(`Envoyé à ${target.title || target.chat_id} : ${ad.title}`);
     }
-
-    // Parcours en discussion privée (1 -> 2 -> 3)
-    if (chat.type === 'private') {
-      const user = getUser.get(senderId);
-
-      if (text === '/start') {
-        upsertUser.run({
-          user_id: senderId,
-          username: msg.from?.username || null,
-          full_name: [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' '),
-          step: 'choose_year',
-          status: 'choosing_year'
-        });
-
-        db.prepare(`
-          UPDATE users
-          SET step = 'choose_year', status = 'choosing_year', annee = NULL, groupe = NULL, updated_at = CURRENT_TIMESTAMP
-          WHERE user_id = ?
-        `).run(senderId);
-
-        await tgCall('sendMessage', {
-          chat_id: chat.id,
-          text:
-            `👋 <b>Bienvenue sur le bot des annonces du Département d'Informatique (Skikda) !</b>\n\n` +
-            `Étape 1/2 : <b>Choisis obligatoirement ton année / promotion</b> ci-dessous (l'envoi de message libre est bloqué tant que l'année n'est pas choisie) :`,
-          parse_mode: 'HTML',
-          reply_markup: buildPromotionKeyboard()
-        });
-        continue;
-      }
-
-      // Étape 1 : l'utilisateur n'a pas encore choisi d'année -> blocage de l'envoi libre
-      if (!user || user.step === 'choose_year' || !user.annee) {
-        await tgCall('sendMessage', {
-          chat_id: chat.id,
-          text:
-            `🚫 <b>Envoi bloqué :</b> tu dois d'abord sélectionner ton année dans la liste ci-dessous avant d'envoyer un message :`,
-          parse_mode: 'HTML',
-          reply_markup: buildPromotionKeyboard()
-        });
-        continue;
-      }
-
-      // Étape 2 : l'utilisateur a choisi son année et doit entrer son numéro de groupe
-      if (user.step === 'waiting_group') {
-        const groupMatch = text.match(/^\d{1,2}$/);
-        if (!groupMatch) {
-          await tgCall('sendMessage', {
-            chat_id: chat.id,
-            text: `⚠️ Entre uniquement un <b>numéro de groupe valide</b> (ex: <code>4</code>).`,
-            parse_mode: 'HTML'
-          });
-          continue;
-        }
-
-        const groupeNum = groupMatch[0];
-        db.prepare(`
-          UPDATE users
-          SET groupe = ?, step = 'pending_approval', status = 'pending_approval', updated_at = CURRENT_TIMESTAMP
-          WHERE user_id = ?
-        `).run(groupeNum, senderId);
-
-        const reqInfo = db
-          .prepare('INSERT INTO requests (user_id, annee, groupe, status) VALUES (?, ?, ?, ?)')
-          .run(senderId, user.annee, groupeNum, 'pending');
-
-        const reqId = reqInfo.lastInsertRowid;
-
-        await tgCall('sendMessage', {
-          chat_id: chat.id,
-          text:
-            `📨 <b>Demande envoyée avec succès à l'administrateur !</b>\n` +
-            `• Année : <b>${user.annee}</b>\n` +
-            `• Groupe : <b>${groupeNum}</b>\n` +
-            `• Statut : <i>En attente d'acceptation</i>`,
-          parse_mode: 'HTML'
-        });
-
-        if (ADMIN_CHAT_ID) {
-          const usernameLabel = msg.from?.username ? `@${msg.from.username}` : 'sans @username';
-          const fullNameLabel =
-            [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' ') || senderId;
-
-          await tgCall('sendMessage', {
-            chat_id: ADMIN_CHAT_ID,
-            text:
-              `📥 <b>Nouvelle demande d'accès (#${reqId})</b>\n` +
-              `• Utilisateur : <b>${fullNameLabel}</b> (${usernameLabel} / ID: <code>${senderId}</code>)\n` +
-              `• Année : <b>${user.annee}</b>\n` +
-              `• Groupe : <b>${groupeNum}</b>`,
-            parse_mode: 'HTML',
-            reply_markup: {
-              inline_keyboard: [
-                [
-                  { text: '✅ Accepter', callback_data: `approve:${reqId}` },
-                  { text: '❌ Refuser', callback_data: `reject:${reqId}` }
-                ]
-              ]
-            }
-          });
-        }
-        continue;
-      }
-
-      if (user.step === 'pending_approval') {
-        await tgCall('sendMessage', {
-          chat_id: chat.id,
-          text: `⏳ Ta demande est toujours <b>en attente d'acceptation</b> par l'administrateur.`,
-          parse_mode: 'HTML'
-        });
-        continue;
-      }
-
-      if (user.status === 'approved') {
-        await tgCall('sendMessage', {
-          chat_id: chat.id,
-          text:
-            `✅ Ton accès est actif (<b>${user.annee} — Groupe ${user.groupe}</b>).\n` +
-            `Ajoute le bot en <b>administrateur</b> de ton groupe ou canal, puis envoie <code>/depinfo</code> dans le groupe.`,
-          parse_mode: 'HTML'
-        });
-      }
-    }
-  }
-
-  db.prepare(`
-    INSERT INTO state (key, value) VALUES ('tg_offset', ?)
-    ON CONFLICT(key) DO UPDATE SET value = excluded.value
-  `).run(String(offset));
-}
-
-async function run() {
-  const db = new Database('./depinfo.sqlite');
-  initDatabase(db);
-
-  try {
-    const me = await tgCall('getMe');
-    console.log(`Bot connecté : @${me.username} (id: ${me.id})`);
-
-    await processUpdates(db);
-
-    // Envoi automatique périodique vers les groupes/canaux déjà actifs
-    const activeTargets = db.prepare('SELECT * FROM targets WHERE active = 1').all();
-    if (activeTargets.length > 0) {
-      await syncAndSendForTargets(db, activeTargets);
-    }
-  } finally {
-    db.pragma('wal_checkpoint(TRUNCATE)');
-    db.close();
   }
 }
 
-run().catch((err) => {
+async function notifyAdmin() {
+  if (!ADMIN_CHAT_ID) {
+    console.log('ADMIN_CHAT_ID non défini : notification admin ignorée.');
+    return;
+  }
+  if (!REQUEST_ID) return;
+
+  const found = await db.execute({
+    sql: 'SELECT * FROM requests WHERE id = ?',
+    args: [REQUEST_ID]
+  });
+  const request = found.rows[0];
+  if (!request || request.status !== 'pending') return;
+
+  const foundUser = await db.execute({
+    sql: 'SELECT * FROM users WHERE user_id = ?',
+    args: [String(request.user_id)]
+  });
+  const user = foundUser.rows[0] || {};
+
+  await tgCall('sendMessage', {
+    chat_id: ADMIN_CHAT_ID,
+    text:
+      `📥 <b>Nouvelle demande d'accès (#${request.id})</b>\n` +
+      `• Utilisateur : <b>${user.full_name || 'inconnu'}</b> ` +
+      `(${user.username ? '@' + user.username : 'sans username'} / ID: <code>${request.user_id}</code>)\n` +
+      `• Promotion : <b>${request.annee}</b>\n` +
+      `• Groupe : <b>${request.groupe}</b>`,
+    parse_mode: 'HTML',
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: '✅ Accepter', callback_data: `approve:${request.id}` },
+          { text: '❌ Refuser', callback_data: `reject:${request.id}` }
+        ]
+      ]
+    }
+  });
+  console.log(`Demande #${request.id} envoyée à l'admin.`);
+}
+
+async function applyAdminDecision() {
+  if (!REQUEST_ID) return;
+
+  const found = await db.execute({
+    sql: 'SELECT * FROM requests WHERE id = ?',
+    args: [REQUEST_ID]
+  });
+  const request = found.rows[0];
+  if (!request || request.status !== 'pending') {
+    if (ADMIN_CHAT_ID) {
+      await tgCall('sendMessage', {
+        chat_id: ADMIN_CHAT_ID,
+        text: 'ℹ️ Cette demande a déjà été traitée.'
+      });
+    }
+    return;
+  }
+
+  const userId = String(request.user_id || USER_ID);
+  const approved = ACTION === 'approve';
+  const status = approved ? 'approved' : 'rejected';
+
+  await db.batch([
+    { sql: 'UPDATE requests SET status = ? WHERE id = ?', args: [status, REQUEST_ID] },
+    {
+      sql: `UPDATE users SET status = ?, step = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
+      args: [status, approved ? 'approved' : 'choose_year', userId]
+    }
+  ]);
+
+  if (ADMIN_CHAT_ID) {
+    await tgCall('sendMessage', {
+      chat_id: ADMIN_CHAT_ID,
+      text: approved
+        ? `✅ Demande #${REQUEST_ID} acceptée pour <code>${userId}</code> (${request.annee}, Groupe ${request.groupe}).`
+        : `❌ Demande #${REQUEST_ID} refusée.`,
+      parse_mode: 'HTML'
+    });
+  }
+
+  await tgCall('sendMessage', {
+    chat_id: userId,
+    text: approved
+      ? `🎉 <b>Ta demande a été acceptée !</b>\n` +
+        `Configuration validée : <b>${request.annee} — Groupe ${request.groupe}</b>\n\n` +
+        `Ajoute maintenant le bot en <b>administrateur</b> de ton groupe ou canal, puis envoie <code>/depinfo</code> dans ce groupe.`
+      : `❌ <b>Ta demande n'a pas été acceptée.</b>\nTu peux relancer <code>/start</code> pour soumettre une nouvelle demande.`,
+    parse_mode: 'HTML'
+  });
+  console.log(`Demande #${REQUEST_ID} : ${status}.`);
+}
+
+async function scrapeForChat() {
+  if (!CHAT_ID) return;
+  const found = await db.execute({
+    sql: 'SELECT * FROM targets WHERE chat_id = ?',
+    args: [CHAT_ID]
+  });
+  const target = found.rows[0];
+  if (!target || target.active !== 1) return;
+
+  await syncAndSendForTargets([target]);
+  console.log(`Scraping terminé pour ${target.title || CHAT_ID}.`);
+}
+
+async function scheduledRun() {
+  const found = await db.execute('SELECT * FROM targets WHERE active = 1');
+  await syncAndSendForTargets(found.rows);
+  console.log(`Scraping planifié terminé (${found.rows.length} groupe(s)).`);
+}
+
+async function main() {
+  await ensureSchema();
+  console.log(`Mode : ${MODE}`);
+
+  switch (MODE) {
+    case 'admin_request':
+      await notifyAdmin();
+      break;
+    case 'admin_decision':
+      await applyAdminDecision();
+      break;
+    case 'scrape':
+      await scrapeForChat();
+      break;
+    default:
+      await scheduledRun();
+  }
+}
+
+main().catch((err) => {
   console.error('Erreur fatale :', err.response?.data || err);
   process.exit(1);
 });

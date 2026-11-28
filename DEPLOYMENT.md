@@ -1,0 +1,68 @@
+# Déploiement (Cloudflare Worker + Turso)
+
+Le Worker répond **instantanément** à Telegram (`/start`, choix de la promotion, numéro de groupe, boutons ✅/❌, `/depinfo`).
+Le workflow GitHub ne garde que les jobs déclenchés par le Worker : notification à l'admin, message d'acceptation, scraping et envoi des annonces.
+
+## 1. Base Turso
+
+```bash
+curl -sSf https://install.turso.tech | sh
+turso auth signup        # ou: turso auth login
+turso db create depinfo-skikda
+turso db show depinfo-skikda --url
+turso db tokens create depinfo-skikda
+```
+
+Garde la URL (`libsql://...`) et le token.
+
+## 2. Initialiser le schéma
+
+```bash
+npm install
+export TURSO_DATABASE_URL="libsql://..."
+export TURSO_AUTH_TOKEN="..."
+npm run db:init
+```
+
+## 3. Secrets GitHub (déjà en place sauf Turso)
+
+```bash
+gh secret set TURSO_DATABASE_URL -R nissouoff/Informatique-DEP-SKIKDA --body "$TURSO_DATABASE_URL"
+gh secret set TURSO_AUTH_TOKEN  -R nissouoff/Informatique-DEP-SKIKDA --body "$TURSO_AUTH_TOKEN"
+```
+
+Déjà présents : `TELEGRAM_TOKEN`, `OPENROUTER_API_KEY`, `ADMIN_CHAT_ID`.
+
+## 4. Worker Cloudflare
+
+```bash
+npx wrangler login
+npx wrangler secret put TELEGRAM_TOKEN      # token du bot @depinfoski_bot
+npx wrangler secret put WEBHOOK_SECRET      # ex: openssl rand -hex 16
+npx wrangler secret put TURSO_DATABASE_URL
+npx wrangler secret put TURSO_AUTH_TOKEN
+npx wrangler secret put GITHUB_REPO         # nissouoff/Informatique-DEP-SKIKDA
+npx wrangler secret put GITHUB_TOKEN        # PAT avec l'permission "Actions: write" sur le repo
+npx wrangler deploy
+```
+
+`GITHUB_TOKEN` doit être un Personal Access Token (classique avec `repo`/`workflow`, ou fine-grained avec **Actions: write**), sinon le Worker ne pourra pas déclencher `workflow_dispatch`.
+
+## 5. Brancher le webhook Telegram
+
+Remplace `TON_WEBHOOK_SECRET` par la même valeur que dans `wrangler secret put WEBHOOK_SECRET` :
+
+```bash
+curl "https://depinfo-skikda-bot.<TON-SOUS-DOMAINE>.workers.dev/setup?secret=TON_WEBHOOK_SECRET"
+```
+
+La réponse JSON doit contenir `"ok":true` et l'URL `https://.../webhook`.
+
+## 6. Test
+
+Envoie `/start` au bot : le message de bienvenue et les boutons arrivent immédiatement.
+Choisis une promotion, envoie le numéro de groupe : la demande part à l'admin via le workflow.
+Quand l'admin clique sur ✅, le workflow déclenche l'acceptation et le message à l'utilisateur.
+`/depinfo` dans un groupe où le bot est admin lance le scraping immédiatement.
+
+> `depinfo.sqlite` n'est plus utilisé : l'état est maintenant dans Turso, partagé par le Worker et GitHub Actions.

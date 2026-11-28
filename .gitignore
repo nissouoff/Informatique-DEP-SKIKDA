@@ -1,4 +1,6 @@
 node_modules/
+depinfo.sqlite
 depinfo.sqlite-wal
 depinfo.sqlite-shm
+.wrangler/
 *.log
