@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import { readFileSync } from 'node:fs';
 import { createClient } from '@libsql/client';
 import { OpenRouter } from '@openrouter/sdk';
+import { t, normalizeLang, langOf } from './i18n.js';
 
 const TARGET_URL = 'https://depinfoskikda.com/';
 const TELEGRAM_TOKEN = process.env.TELEGRAM_TOKEN;
@@ -15,6 +16,7 @@ const ACTION = process.env.ACTION || '';
 const REQUEST_ID = process.env.REQUEST_ID ? Number(process.env.REQUEST_ID) : null;
 const USER_ID = process.env.USER_ID || '';
 const CHAT_ID = process.env.CHAT_ID || '';
+const LANG = normalizeLang(process.env.LANG || 'fr');
 
 if (!TELEGRAM_TOKEN || !OPENROUTER_API_KEY) {
   throw new Error('Variables TELEGRAM_TOKEN et OPENROUTER_API_KEY manquantes.');
@@ -71,6 +73,8 @@ async function ensureSchema() {
   };
   await ensureColumn('requests', 'admin_message_id', 'INTEGER');
   await ensureColumn('requests', 'decision_notified', 'INTEGER DEFAULT 0');
+  await ensureColumn('users', 'lang', "TEXT DEFAULT 'fr'");
+  await ensureColumn('targets', 'lang', "TEXT DEFAULT 'fr'");
   await ensureColumn('announcements', 'is_important', 'INTEGER DEFAULT 0');
   await ensureColumn('announcements', 'event_at', 'TEXT');
   await ensureColumn('announcements', 'download_url', 'TEXT');
@@ -430,9 +434,9 @@ async function syncAndSendForTargets(targetList) {
   if (!targetList || targetList.length === 0) return;
 
   const uniqueConfigs = new Map();
-  for (const t of targetList) {
-    const key = `${t.annee}|${t.section || '1'}|${t.groupe || '4'}`;
-    if (!uniqueConfigs.has(key)) uniqueConfigs.set(key, t);
+  for (const item of targetList) {
+    const key = `${item.annee}|${item.section || '1'}|${item.groupe || '4'}`;
+    if (!uniqueConfigs.has(key)) uniqueConfigs.set(key, item);
   }
 
   for (const cfg of uniqueConfigs.values()) {
@@ -523,7 +527,7 @@ async function syncAndSendForTargets(targetList) {
       if (ad.download_url) {
         payload.reply_markup = {
           inline_keyboard: [
-            [{ text: '📎 Télécharger', url: ad.download_url }]
+            [{ text: t(target.lang || LANG, 'download_button'), url: ad.download_url }]
           ]
         };
       }
@@ -574,10 +578,12 @@ async function syncAndSendForTargets(targetList) {
 async function managePinnedMessages() {
   const { rows } = await db.execute(`
     SELECT d.chat_id, d.message_id, d.pinned, d.reminded,
-           a.id AS announcement_id, a.title, a.event_at
+           a.id AS announcement_id, a.title, a.event_at,
+           tg.lang AS chat_lang
     FROM deliveries d
     JOIN announcements a ON a.id = d.announcement_id
-    WHERE d.pinned = 1
+    JOIN targets tg ON tg.chat_id = d.chat_id
+    WHERE d.pinned = 1 AND tg.active = 1
   `);
 
   const now = Date.now();
@@ -609,7 +615,9 @@ async function managePinnedMessages() {
       inTwentyHours > 0 &&
       inTwentyHours <= 20 * 60 * 60 * 1000
     ) {
-      const when = new Date(eventTime).toLocaleString('fr-FR', {
+      const chatLang = normalizeLang(row.chat_lang || LANG);
+      const locale = { fr: 'fr-FR', en: 'en-GB', ar: 'ar-DZ' }[chatLang] || 'fr-FR';
+      const when = new Date(eventTime).toLocaleString(locale, {
         timeZone: ALGERIA_TZ,
         weekday: 'long',
         day: 'numeric',
@@ -619,11 +627,10 @@ async function managePinnedMessages() {
       });
       await tgCall('sendMessage', {
         chat_id: row.chat_id,
-        text:
-          `⏰ <b>Rappel — l'événement approche !</b>\n` +
-          `${row.title ? `<b>${escapeHtml(row.title)}</b>\n` : ''}` +
-          `📅 ${when}\n\n` +
-          `Plus que quelques heures avant le début.`,
+        text: t(chatLang, 'reminder', {
+          title: row.title ? `<b>${escapeHtml(row.title)}</b>` : '',
+          when
+        }),
         parse_mode: 'HTML',
         disable_web_page_preview: true
       });
@@ -657,20 +664,37 @@ async function notifyAdmin() {
   });
   const user = foundUser.rows[0] || {};
 
+  // L'admin reçoit le message dans sa propre langue Telegram.
+  let adminLang = LANG;
+  try {
+    const chat = await tgCall('getChat', { chat_id: String(ADMIN_CHAT_ID) });
+    adminLang = langOf(chat) || LANG;
+  } catch {}
+
   const sent = await tgCall('sendMessage', {
     chat_id: ADMIN_CHAT_ID,
-    text:
-      `📥 <b>Nouvelle demande d'accès (#${request.id})</b>\n` +
-      `• Utilisateur : <b>${user.full_name || 'inconnu'}</b> ` +
-      `(${user.username ? '@' + user.username : 'sans username'} / ID: <code>${request.user_id}</code>)\n` +
-      `• Promotion : <b>${request.annee}</b>\n` +
-      `• Groupe : <b>${request.groupe}</b>`,
+    text: t(adminLang, 'admin_request', {
+      id: request.id,
+      name: user.full_name || t(adminLang, 'no_username'),
+      username: user.username
+        ? '@' + user.username
+        : t(adminLang, 'no_username'),
+      uid: request.user_id,
+      year: request.annee,
+      groupe: request.groupe
+    }),
     parse_mode: 'HTML',
     reply_markup: {
       inline_keyboard: [
         [
-          { text: '✅ Accepter', callback_data: `approve:${request.id}` },
-          { text: '❌ Refuser', callback_data: `reject:${request.id}` }
+          {
+            text: t(adminLang, 'admin_accept'),
+            callback_data: `approve:${request.id}`
+          },
+          {
+            text: t(adminLang, 'admin_reject'),
+            callback_data: `reject:${request.id}`
+          }
         ]
       ]
     }
@@ -700,7 +724,10 @@ async function applyAdminDecision() {
     if (ADMIN_CHAT_ID) {
       await tgCall('sendMessage', {
         chat_id: ADMIN_CHAT_ID,
-        text: `ℹ️ Demande #${REQUEST_ID} déjà traitée (${request.status}).`
+        text: t(LANG, 'admin_already', {
+          id: REQUEST_ID,
+          status: request.status
+        })
       });
     }
     return;
@@ -711,6 +738,11 @@ async function applyAdminDecision() {
   }
 
   const userId = String(request.user_id || USER_ID);
+  const recipient = await db.execute({
+    sql: 'SELECT lang FROM users WHERE user_id = ?',
+    args: [userId]
+  });
+  const userLang = normalizeLang(recipient.rows[0]?.lang || LANG);
   const approved = ACTION === 'approve';
   const status = approved ? 'approved' : 'rejected';
 
@@ -739,8 +771,13 @@ async function applyAdminDecision() {
     await tgCall('sendMessage', {
       chat_id: ADMIN_CHAT_ID,
       text: approved
-        ? `✅ Demande #${REQUEST_ID} acceptée pour <code>${userId}</code> (${request.annee}, Groupe ${request.groupe}).`
-        : `❌ Demande #${REQUEST_ID} refusée.`,
+        ? t(LANG, 'admin_approved', {
+            id: REQUEST_ID,
+            uid: userId,
+            year: request.annee,
+            groupe: request.groupe
+          })
+        : t(LANG, 'admin_rejected', { id: REQUEST_ID }),
       parse_mode: 'HTML'
     });
   }
@@ -748,12 +785,11 @@ async function applyAdminDecision() {
   await tgCall('sendMessage', {
     chat_id: userId,
     text: approved
-      ? `🎉 <b>Ta demande a été acceptée !</b>\n` +
-        `Configuration validée : <b>${request.annee} — Groupe ${request.groupe}</b>\n\n` +
-        `Pour démarrer le bot :\n` +
-        `1️⃣ Ajoute <b>@depinfoski_bot</b> comme <b>administrateur</b> de ton groupe ou canal, avec l'autorisation d'envoyer des messages.\n` +
-        `2️⃣ Tape <code>/depinfoski</code> dans ce groupe. Le bot répondra « DEP INFO SKI en marche » et lancera le scan des annonces.`
-      : `❌ <b>Ta demande n'a pas été acceptée.</b>\nTu peux relancer <code>/start</code> pour soumettre une nouvelle demande.`,
+      ? t(userLang, 'accepted_user', {
+          year: request.annee,
+          groupe: request.groupe
+        })
+      : t(userLang, 'rejected_user'),
     parse_mode: 'HTML'
   });
 
@@ -811,7 +847,7 @@ async function refreshDeliveredMessages() {
     };
     if (row.download_url) {
       payload.reply_markup = {
-        inline_keyboard: [[{ text: '📎 Télécharger', url: row.download_url }]]
+        inline_keyboard: [[{ text: t(LANG, 'download_button'), url: row.download_url }]]
       };
     }
     try {

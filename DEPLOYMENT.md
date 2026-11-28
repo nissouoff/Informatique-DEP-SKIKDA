@@ -63,6 +63,8 @@ La réponse JSON doit contenir `"ok":true` et l'URL `https://.../webhook`.
 Envoie `/start` au bot : le message de bienvenue et les boutons arrivent immédiatement.
 Choisis une promotion, envoie le numéro de groupe : la demande part à l'admin via le workflow.
 Quand l'admin clique sur ✅, le workflow déclenche l'acceptation et le message à l'utilisateur.
-`/depinfoski` dans un groupe où le bot est admin lance le scraping immédiatement, puis le workflow rescane le site toutes les 10 minutes. Pour que les annonces importantes soient épinglées, le bot doit aussi avoir le droit **« épingler des messages »** dans les droits d'administrateur du groupe.
+`/depinfoski` dans un groupe où le bot est admin lance le scraping immédiatement, puis le workflow rescane le site toutes les 10 minutes. Seuls les administrateurs du groupe peuvent l'utiliser ; si le bot est déjà en marche, il le signale. `/stopdepinfo` (admin du groupe uniquement) l'arrête dans ce groupe et affiche « DEP INFO SKI HORS SERVICE ». Pour que les annonces importantes soient épinglées, le bot doit aussi avoir le droit **« épingler des messages »** dans les droits d'administrateur du groupe.
+
+Les messages générés par le bot (hors texte des annonces) et les descriptions des commandes suivent la langue de l'interface Telegram de chaque utilisateur (`fr`, `en`, `ar`, sinon `fr`).
 
 > `depinfo.sqlite` n'est plus utilisé : l'état est maintenant dans Turso, partagé par le Worker et GitHub Actions.

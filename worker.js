@@ -1,4 +1,5 @@
 import { createClient } from '@libsql/client/web';
+import { t, langOf, LANGUAGES } from './i18n.js';
 
 const PROMOTIONS = [
   'licence1',
@@ -28,6 +29,7 @@ const SCHEMA_STATEMENTS = [
     annee TEXT,
     groupe TEXT,
     status TEXT NOT NULL DEFAULT 'new',
+    lang TEXT DEFAULT 'fr',
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
   )`,
   `CREATE TABLE IF NOT EXISTS requests (
@@ -46,7 +48,8 @@ const SCHEMA_STATEMENTS = [
     annee TEXT NOT NULL DEFAULT 'licence2',
     section TEXT NOT NULL DEFAULT '1',
     groupe TEXT NOT NULL DEFAULT '4',
-    active INTEGER DEFAULT 1
+    active INTEGER DEFAULT 1,
+    lang TEXT DEFAULT 'fr'
   )`,
   `CREATE TABLE IF NOT EXISTS announcements (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -97,6 +100,8 @@ async function getDb(env) {
     };
     await ensureColumn('requests', 'admin_message_id', 'INTEGER');
     await ensureColumn('requests', 'decision_notified', 'INTEGER DEFAULT 0');
+    await ensureColumn('users', 'lang', "TEXT DEFAULT 'fr'");
+    await ensureColumn('targets', 'lang', "TEXT DEFAULT 'fr'");
     await ensureColumn('announcements', 'is_important', 'INTEGER DEFAULT 0');
     await ensureColumn('announcements', 'event_at', 'TEXT');
     await ensureColumn('announcements', 'download_url', 'TEXT');
@@ -158,30 +163,33 @@ async function setCommands(env, scope, commands) {
 
 async function upsertUser(db, id, from) {
   await db.execute({
-    sql: `INSERT INTO users (user_id, username, full_name, step, status)
-          VALUES (?, ?, ?, 'choose_year', 'choosing_year')
+    sql: `INSERT INTO users (user_id, username, full_name, step, status, lang)
+          VALUES (?, ?, ?, 'choose_year', 'choosing_year', ?)
           ON CONFLICT(user_id) DO UPDATE SET
             username = excluded.username,
             full_name = excluded.full_name,
+            lang = excluded.lang,
             updated_at = CURRENT_TIMESTAMP`,
     args: [
       String(id),
       from?.username || null,
-      [from?.first_name, from?.last_name].filter(Boolean).join(' ') || null
+      [from?.first_name, from?.last_name].filter(Boolean).join(' ') || null,
+      langOf(from)
     ]
   });
 }
 
-async function upsertTarget(db, chat, ownerId, annee, groupe) {
+async function upsertTarget(db, chat, ownerId, annee, groupe, from) {
   await db.execute({
-    sql: `INSERT INTO targets (chat_id, title, chat_type, owner_user_id, annee, section, groupe, active)
-          VALUES (?, ?, ?, ?, ?, '1', ?, 1)
+    sql: `INSERT INTO targets (chat_id, title, chat_type, owner_user_id, annee, section, groupe, active, lang)
+          VALUES (?, ?, ?, ?, ?, '1', ?, 1, ?)
           ON CONFLICT(chat_id) DO UPDATE SET
             title = excluded.title,
             chat_type = excluded.chat_type,
             owner_user_id = COALESCE(excluded.owner_user_id, targets.owner_user_id),
             annee = excluded.annee,
             groupe = excluded.groupe,
+            lang = excluded.lang,
             active = 1`,
     args: [
       String(chat.id),
@@ -189,9 +197,25 @@ async function upsertTarget(db, chat, ownerId, annee, groupe) {
       chat.type,
       ownerId ? String(ownerId) : null,
       annee,
-      String(groupe)
+      String(groupe),
+      langOf(from)
     ]
   });
+}
+
+async function isGroupAdmin(env, chatId, userId) {
+  // 1087968824 = compte spécial des admins anonymes de Telegram.
+  if (String(userId) === '1087968824') return true;
+  try {
+    const member = await tg(env, 'getChatMember', {
+      chat_id: chatId,
+      user_id: String(userId)
+    });
+    return ['creator', 'administrator'].includes(member.status);
+  } catch (err) {
+    console.error('getChatMember:', err.message);
+    return false;
+  }
 }
 
 async function removeKeyboard(env, cb) {
@@ -214,16 +238,15 @@ async function handleCallback(cb, env, db) {
     const row = await db.execute({ sql: 'SELECT * FROM users WHERE user_id = ?', args: [fromId] });
     if (row.rows.length === 0) await upsertUser(db, fromId, cb.from);
 
+    const lang = langOf(cb.from);
     await db.execute({
-      sql: `UPDATE users SET annee = ?, step = 'waiting_group', status = 'choosing_year', updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
-      args: [year, fromId]
+      sql: `UPDATE users SET annee = ?, lang = ?, step = 'waiting_group', status = 'choosing_year', updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
+      args: [year, lang, fromId]
     });
 
     await tg(env, 'sendMessage', {
       chat_id: cb.message.chat.id,
-      text:
-        `✅ Année sélectionnée : <b>${year}</b>\n\n` +
-        `Étape 2/2 : entre maintenant ton <b>numéro de groupe</b> (ex: <code>4</code>) :`,
+      text: t(lang, 'year_selected', { year }),
       parse_mode: 'HTML'
     });
     return;
@@ -257,7 +280,8 @@ async function handleCallback(cb, env, db) {
     mode: 'admin_decision',
     action,
     request_id: String(reqId),
-    user_id: String(request.user_id)
+    user_id: String(request.user_id),
+    lang: langOf(cb.from)
   });
 }
 
@@ -275,13 +299,11 @@ async function handleMyChatMember(event, env, db) {
     });
     const user = owner.rows[0];
     if (user && user.status === 'approved' && user.annee && user.groupe) {
-      await upsertTarget(db, chat, actorId, user.annee, user.groupe);
+      await upsertTarget(db, chat, actorId, user.annee, user.groupe, event.from);
+      const lang = langOf(event.from);
       await tg(env, 'sendMessage', {
         chat_id: chat.id,
-        text:
-          `✅ <b>Bot activé dans ce groupe !</b>\n` +
-          `Configuration liée : <b>${user.annee} — Groupe ${user.groupe}</b>\n` +
-          `Tape <code>/depinfoski</code> pour récupérer et envoyer les annonces.`,
+        text: t(lang, 'bot_activated', { year: user.annee, groupe: user.groupe }),
         parse_mode: 'HTML'
       }).catch(() => {});
     }
@@ -295,22 +317,34 @@ async function handleMyChatMember(event, env, db) {
 
 async function handleDepinfo(msg, env, db) {
   const chat = msg.chat;
-  const senderId = msg.from ? String(msg.from.id) : String(chat.id);
+  const from = msg.from || {};
+  const senderId = String(from.id || chat.id);
+  const lang = langOf(from);
+
+  if (!(await isGroupAdmin(env, chat.id, senderId))) {
+    await tg(env, 'sendMessage', {
+      chat_id: chat.id,
+      text: t(lang, 'not_admin'),
+      parse_mode: 'HTML'
+    }).catch(() => {});
+    return;
+  }
+
   let target = await db.execute({
     sql: 'SELECT * FROM targets WHERE chat_id = ?',
     args: [String(chat.id)]
   });
-  let t = target.rows[0];
+  let row = target.rows[0];
 
-  if (!t) {
+  if (!row) {
     const owner = await db.execute({
       sql: 'SELECT * FROM users WHERE user_id = ?',
       args: [senderId]
     });
     const user = owner.rows[0];
     if (user && user.status === 'approved' && user.annee && user.groupe) {
-      await upsertTarget(db, chat, senderId, user.annee, user.groupe);
-      t = (
+      await upsertTarget(db, chat, senderId, user.annee, user.groupe, from);
+      row = (
         await db.execute({
           sql: 'SELECT * FROM targets WHERE chat_id = ?',
           args: [String(chat.id)]
@@ -319,30 +353,78 @@ async function handleDepinfo(msg, env, db) {
     }
   }
 
-  if (!t || t.active !== 1) {
+  if (!row) {
     await tg(env, 'sendMessage', {
       chat_id: chat.id,
-      text: `⚠️ Ce groupe n'est pas activé ou la demande de l'utilisateur n'a pas encore été acceptée par l'admin.`,
+      text: t(lang, 'group_not_active'),
       parse_mode: 'HTML'
-    });
+    }).catch(() => {});
     return;
   }
 
+  const wasActive = Number(row.active) === 1;
+  await db.execute({
+    sql: 'UPDATE targets SET active = 1, lang = ? WHERE chat_id = ?',
+    args: [lang, String(chat.id)]
+  });
+
   await tg(env, 'sendMessage', {
     chat_id: chat.id,
-    text:
-      `✅ <b>DEP INFO SKI en marche</b> !\n` +
-      `⏳ Scan en cours pour <b>${t.annee} — Groupe ${t.groupe}</b>...`,
+    text: wasActive
+      ? t(lang, 'already_running', { year: row.annee, groupe: row.groupe })
+      : t(lang, 'started', { year: row.annee, groupe: row.groupe }),
     parse_mode: 'HTML'
   });
 
   await dispatchWorkflow(env, { mode: 'scrape', chat_id: String(chat.id) });
 }
 
+async function handleStopDepinfo(msg, env, db) {
+  const chat = msg.chat;
+  const from = msg.from || {};
+  const senderId = String(from.id || chat.id);
+  const lang = langOf(from);
+
+  if (!(await isGroupAdmin(env, chat.id, senderId))) {
+    await tg(env, 'sendMessage', {
+      chat_id: chat.id,
+      text: t(lang, 'not_admin'),
+      parse_mode: 'HTML'
+    }).catch(() => {});
+    return;
+  }
+
+  const found = await db.execute({
+    sql: 'SELECT active FROM targets WHERE chat_id = ?',
+    args: [String(chat.id)]
+  });
+  const row = found.rows[0];
+
+  if (!row || Number(row.active) !== 1) {
+    await tg(env, 'sendMessage', {
+      chat_id: chat.id,
+      text: t(lang, 'not_running'),
+      parse_mode: 'HTML'
+    }).catch(() => {});
+    return;
+  }
+
+  await db.execute({
+    sql: 'UPDATE targets SET active = 0, lang = ? WHERE chat_id = ?',
+    args: [lang, String(chat.id)]
+  });
+  await tg(env, 'sendMessage', {
+    chat_id: chat.id,
+    text: t(lang, 'stopped'),
+    parse_mode: 'HTML'
+  }).catch(() => {});
+}
+
 async function handlePrivateMessage(msg, env, db) {
   const senderId = String(msg.from.id);
   const text = msg.text.trim();
   const chatId = msg.chat.id;
+  const lang = langOf(msg.from);
 
   if (text === '/start') {
     await upsertUser(db, senderId, msg.from);
@@ -352,9 +434,7 @@ async function handlePrivateMessage(msg, env, db) {
     });
     await tg(env, 'sendMessage', {
       chat_id: chatId,
-      text:
-        `👋 <b>Bienvenue sur le bot des annonces du Département d'Informatique (Skikda) !</b>\n\n` +
-        `Étape 1/2 : choisis obligatoirement ta <b>promotion</b> ci-dessous :`,
+      text: t(lang, 'welcome'),
       parse_mode: 'HTML',
       reply_markup: promotionKeyboard()
     });
@@ -363,11 +443,17 @@ async function handlePrivateMessage(msg, env, db) {
 
   const found = await db.execute({ sql: 'SELECT * FROM users WHERE user_id = ?', args: [senderId] });
   const user = found.rows[0];
+  if (user) {
+    await db.execute({
+      sql: 'UPDATE users SET lang = ? WHERE user_id = ?',
+      args: [lang, senderId]
+    });
+  }
 
   if (!user || user.step === 'choose_year' || !user.annee) {
     await tg(env, 'sendMessage', {
       chat_id: chatId,
-      text: `🚫 Choisis d'abord ta promotion dans la liste ci-dessous :`,
+      text: t(lang, 'choose_promotion'),
       parse_mode: 'HTML',
       reply_markup: promotionKeyboard()
     });
@@ -379,7 +465,7 @@ async function handlePrivateMessage(msg, env, db) {
     if (!match) {
       await tg(env, 'sendMessage', {
         chat_id: chatId,
-        text: `⚠️ Entre uniquement un <b>numéro de groupe valide</b> (ex: <code>4</code>).`,
+        text: t(lang, 'invalid_group'),
         parse_mode: 'HTML'
       });
       return;
@@ -397,18 +483,15 @@ async function handlePrivateMessage(msg, env, db) {
 
     await tg(env, 'sendMessage', {
       chat_id: chatId,
-      text:
-        `📨 <b>Demande envoyée à l'administrateur !</b>\n` +
-        `• Promotion : <b>${user.annee}</b>\n` +
-        `• Groupe : <b>${groupe}</b>\n` +
-        `• Statut : <i>en attente de réponse</i>`,
+      text: t(lang, 'request_sent', { year: user.annee, groupe }),
       parse_mode: 'HTML'
     });
 
     await dispatchWorkflow(env, {
       mode: 'admin_request',
       request_id: String(inserted.lastInsertRowid),
-      user_id: senderId
+      user_id: senderId,
+      lang
     });
     return;
   }
@@ -416,7 +499,7 @@ async function handlePrivateMessage(msg, env, db) {
   if (user.step === 'pending_approval') {
     await tg(env, 'sendMessage', {
       chat_id: chatId,
-      text: `⏳ Ta demande est toujours <b>en attente d'acceptation</b> par l'administrateur.`,
+      text: t(lang, 'pending_approval'),
       parse_mode: 'HTML'
     });
     return;
@@ -425,10 +508,7 @@ async function handlePrivateMessage(msg, env, db) {
   if (user.status === 'approved') {
     await tg(env, 'sendMessage', {
       chat_id: chatId,
-      text:
-        `✅ Ton accès est actif (<b>${user.annee} — Groupe ${user.groupe}</b>).\n` +
-        `1️⃣ Ajoute le bot en <b>administrateur</b> de ton groupe ou canal (avec le droit d'envoyer des messages).\n` +
-        `2️⃣ Tape <code>/depinfoski</code> dans ce groupe pour démarrer.`,
+      text: t(lang, 'access_active', { year: user.annee, groupe: user.groupe }),
       parse_mode: 'HTML'
     });
   }
@@ -456,6 +536,8 @@ async function handleUpdate(update, env) {
     const command = msg.text.trim().split(/\s+/)[0].toLowerCase();
     if (/^\/(depinfoski|depinfo)(@\w+)?$/.test(command)) {
       await handleDepinfo(msg, env, db);
+    } else if (/^\/stopdepinfo(@\w+)?$/.test(command)) {
+      await handleStopDepinfo(msg, env, db);
     }
   }
 }
@@ -481,18 +563,51 @@ export default {
       if (url.searchParams.get('secret') !== env.WEBHOOK_SECRET) {
         return new Response('Forbidden', { status: 403 });
       }
-      const [privateResult, groupResult] = await Promise.all([
-        setCommands(env, { type: 'all_private_chats' }, [
-          { command: 'start', description: 'Démarrer et demander un accès' }
-        ]),
-        setCommands(env, { type: 'all_group_chats' }, [
+      const results = {};
+      // Commandes par défaut (secours) + une variante par langue Telegram.
+      results.default = {};
+      results.default.private = await setCommands(
+        env,
+        { type: 'all_private_chats' },
+        [{ command: 'start', description: t('fr', 'command_start_desc') }]
+      );
+      results.default.group = await setCommands(
+        env,
+        { type: 'all_group_chats' },
+        [
           {
             command: 'depinfoski',
-            description: 'Démarrer le scan des annonces DEP INFO SKI'
+            description: t('fr', 'command_depinfoski_desc')
+          },
+          {
+            command: 'stopdepinfo',
+            description: t('fr', 'command_stopdepinfo_desc')
           }
-        ])
-      ]);
-      return Response.json({ private: privateResult, group: groupResult });
+        ]
+      );
+      for (const lang of LANGUAGES) {
+        results[lang] = {};
+        results[lang].private = await setCommands(
+          env,
+          { type: 'all_private_chats', language_code: lang },
+          [{ command: 'start', description: t(lang, 'command_start_desc') }]
+        );
+        results[lang].group = await setCommands(
+          env,
+          { type: 'all_group_chats', language_code: lang },
+          [
+            {
+              command: 'depinfoski',
+              description: t(lang, 'command_depinfoski_desc')
+            },
+            {
+              command: 'stopdepinfo',
+              description: t(lang, 'command_stopdepinfo_desc')
+            }
+          ]
+        );
+      }
+      return Response.json(results);
     }
 
     if (url.pathname !== '/webhook') return new Response('DepInfo bot', { status: 200 });

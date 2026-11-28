@@ -32,6 +32,10 @@ on:
         description: 'ID du groupe/canal (scrape)'
         required: false
         type: string
+      lang:
+        description: 'Langue Telegram (fr, en, ar)'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -63,4 +67,5 @@ jobs:
           REQUEST_ID: ${{ inputs.request_id || '' }}
           USER_ID: ${{ inputs.user_id || '' }}
           CHAT_ID: ${{ inputs.chat_id || '' }}
+          LANG: ${{ inputs.lang || 'fr' }}
         run: node bot-actions.js

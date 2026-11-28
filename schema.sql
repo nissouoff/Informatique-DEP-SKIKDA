@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS users (
   annee TEXT,
   groupe TEXT,
   status TEXT NOT NULL DEFAULT 'new',
+  lang TEXT DEFAULT 'fr',
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -33,7 +34,8 @@ CREATE TABLE IF NOT EXISTS targets (
   annee TEXT NOT NULL DEFAULT 'licence2',
   section TEXT NOT NULL DEFAULT '1',
   groupe TEXT NOT NULL DEFAULT '4',
-  active INTEGER DEFAULT 1
+  active INTEGER DEFAULT 1,
+  lang TEXT DEFAULT 'fr'
 );
 
 CREATE TABLE IF NOT EXISTS announcements (
