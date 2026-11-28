@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS requests (
   groupe TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending',
   admin_message_id INTEGER,
+  decision_notified INTEGER DEFAULT 0,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 

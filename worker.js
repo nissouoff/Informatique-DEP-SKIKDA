@@ -84,8 +84,12 @@ async function getDb(env) {
   if (!schemaReady) {
     await db.batch(SCHEMA_STATEMENTS.map((sql) => ({ sql, args: [] })));
     const columns = await db.execute('PRAGMA table_info(requests)');
-    if (!columns.rows.some((col) => col.name === 'admin_message_id')) {
+    const names = columns.rows.map((col) => col.name);
+    if (!names.includes('admin_message_id')) {
       await db.execute('ALTER TABLE requests ADD COLUMN admin_message_id INTEGER');
+    }
+    if (!names.includes('decision_notified')) {
+      await db.execute('ALTER TABLE requests ADD COLUMN decision_notified INTEGER DEFAULT 0');
     }
     schemaReady = true;
   }
@@ -216,11 +220,8 @@ async function handleCallback(cb, env, db) {
   const req = await db.execute({ sql: 'SELECT * FROM requests WHERE id = ?', args: [reqId] });
   const request = req.rows[0];
   if (!request || request.status !== 'pending') {
+    // Ancien bouton déjà utilisé : on retire le clavier sans envoyer de message.
     await removeKeyboard(env, cb);
-    await tg(env, 'sendMessage', {
-      chat_id: cb.message.chat.id,
-      text: `ℹ️ Cette demande a déjà été traitée (${request?.status || 'inconnue'}).`
-    });
     return;
   }
 
@@ -263,7 +264,7 @@ async function handleMyChatMember(event, env, db) {
         text:
           `✅ <b>Bot activé dans ce groupe !</b>\n` +
           `Configuration liée : <b>${user.annee} — Groupe ${user.groupe}</b>\n` +
-          `Tape <code>/depinfo</code> pour récupérer et envoyer les annonces.`,
+          `Tape <code>/depinfoski</code> pour récupérer et envoyer les annonces.`,
         parse_mode: 'HTML'
       }).catch(() => {});
     }
@@ -312,7 +313,9 @@ async function handleDepinfo(msg, env, db) {
 
   await tg(env, 'sendMessage', {
     chat_id: chat.id,
-    text: `⏳ Recherche des annonces pour <b>${t.annee} — Groupe ${t.groupe}</b>...`,
+    text:
+      `✅ <b>DEP INFO SKI en marche</b> !\n` +
+      `⏳ Scan en cours pour <b>${t.annee} — Groupe ${t.groupe}</b>...`,
     parse_mode: 'HTML'
   });
 
@@ -407,7 +410,8 @@ async function handlePrivateMessage(msg, env, db) {
       chat_id: chatId,
       text:
         `✅ Ton accès est actif (<b>${user.annee} — Groupe ${user.groupe}</b>).\n` +
-        `Ajoute le bot en <b>administrateur</b> de ton groupe ou canal, puis envoie <code>/depinfo</code> dans ce groupe.`,
+        `1️⃣ Ajoute le bot en <b>administrateur</b> de ton groupe ou canal (avec le droit d'envoyer des messages).\n` +
+        `2️⃣ Tape <code>/depinfoski</code> dans ce groupe pour démarrer.`,
       parse_mode: 'HTML'
     });
   }
@@ -431,8 +435,11 @@ async function handleUpdate(update, env) {
 
   if (msg.chat.type === 'private') {
     await handlePrivateMessage(msg, env, db);
-  } else if (msg.text.trim().startsWith('/depinfo')) {
-    await handleDepinfo(msg, env, db);
+  } else {
+    const command = msg.text.trim().split(/\s+/)[0].toLowerCase();
+    if (/^\/(depinfoski|depinfo)(@\w+)?$/.test(command)) {
+      await handleDepinfo(msg, env, db);
+    }
   }
 }
 

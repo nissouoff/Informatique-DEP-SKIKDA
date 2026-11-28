@@ -18,7 +18,11 @@ const statements = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8
 for (const sql of statements) await client.execute(sql);
 
 const columns = await client.execute('PRAGMA table_info(requests)');
-if (!columns.rows.some((col) => col.name === 'admin_message_id')) {
+const names = columns.rows.map((col) => col.name);
+if (!names.includes('admin_message_id')) {
   await client.execute('ALTER TABLE requests ADD COLUMN admin_message_id INTEGER');
+}
+if (!names.includes('decision_notified')) {
+  await client.execute('ALTER TABLE requests ADD COLUMN decision_notified INTEGER DEFAULT 0');
 }
 console.log(`Schéma appliqué (${statements.length} tables).`);

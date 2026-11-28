@@ -43,8 +43,12 @@ async function ensureSchema() {
   for (const sql of statements) await db.execute(sql);
 
   const columns = await db.execute('PRAGMA table_info(requests)');
-  if (!columns.rows.some((col) => col.name === 'admin_message_id')) {
+  const names = columns.rows.map((col) => col.name);
+  if (!names.includes('admin_message_id')) {
     await db.execute('ALTER TABLE requests ADD COLUMN admin_message_id INTEGER');
+  }
+  if (!names.includes('decision_notified')) {
+    await db.execute('ALTER TABLE requests ADD COLUMN decision_notified INTEGER DEFAULT 0');
   }
 }
 
@@ -297,13 +301,21 @@ async function applyAdminDecision() {
     args: [REQUEST_ID]
   });
   const request = found.rows[0];
-  if (!request || request.status !== 'pending') {
+  if (!request) return;
+
+  // Le Worker a déjà pu mettre la demande au statut final : on accepte les deux états.
+  const expected = ACTION === 'approve' ? 'approved' : 'rejected';
+  if (!['pending', expected].includes(String(request.status))) {
     if (ADMIN_CHAT_ID) {
       await tgCall('sendMessage', {
         chat_id: ADMIN_CHAT_ID,
-        text: 'ℹ️ Cette demande a déjà été traitée.'
+        text: `ℹ️ Demande #${REQUEST_ID} déjà traitée (${request.status}).`
       });
     }
+    return;
+  }
+  if (Number(request.decision_notified) === 1) {
+    console.log(`Demande #${REQUEST_ID} : notification déjà envoyée.`);
     return;
   }
 
@@ -347,11 +359,18 @@ async function applyAdminDecision() {
     text: approved
       ? `🎉 <b>Ta demande a été acceptée !</b>\n` +
         `Configuration validée : <b>${request.annee} — Groupe ${request.groupe}</b>\n\n` +
-        `Ajoute maintenant le bot en <b>administrateur</b> de ton groupe ou canal, puis envoie <code>/depinfo</code> dans ce groupe.`
+        `Pour démarrer le bot :\n` +
+        `1️⃣ Ajoute <b>@depinfoski_bot</b> comme <b>administrateur</b> de ton groupe ou canal, avec l'autorisation d'envoyer des messages.\n` +
+        `2️⃣ Tape <code>/depinfoski</code> dans ce groupe. Le bot répondra « DEP INFO SKI en marche » et lancera le scan des annonces.`
       : `❌ <b>Ta demande n'a pas été acceptée.</b>\nTu peux relancer <code>/start</code> pour soumettre une nouvelle demande.`,
     parse_mode: 'HTML'
   });
-  console.log(`Demande #${REQUEST_ID} : ${status}.`);
+
+  await db.execute({
+    sql: 'UPDATE requests SET decision_notified = 1 WHERE id = ?',
+    args: [REQUEST_ID]
+  });
+  console.log(`Demande #${REQUEST_ID} : ${status}, notification envoyée.`);
 }
 
 async function scrapeForChat() {

@@ -1,6 +1,6 @@
 # Déploiement (Cloudflare Worker + Turso)
 
-Le Worker répond **instantanément** à Telegram (`/start`, choix de la promotion, numéro de groupe, boutons ✅/❌, `/depinfo`).
+Le Worker répond **instantanément** à Telegram (`/start`, choix de la promotion, numéro de groupe, boutons ✅/❌, `/depinfoski`).
 Le workflow GitHub ne garde que les jobs déclenchés par le Worker : notification à l'admin, message d'acceptation, scraping et envoi des annonces.
 
 ## 1. Base Turso
@@ -63,6 +63,6 @@ La réponse JSON doit contenir `"ok":true` et l'URL `https://.../webhook`.
 Envoie `/start` au bot : le message de bienvenue et les boutons arrivent immédiatement.
 Choisis une promotion, envoie le numéro de groupe : la demande part à l'admin via le workflow.
 Quand l'admin clique sur ✅, le workflow déclenche l'acceptation et le message à l'utilisateur.
-`/depinfo` dans un groupe où le bot est admin lance le scraping immédiatement.
+`/depinfoski` dans un groupe où le bot est admin lance le scraping immédiatement, puis le workflow rescane le site toutes les 10 minutes.
 
 > `depinfo.sqlite` n'est plus utilisé : l'état est maintenant dans Turso, partagé par le Worker et GitHub Actions.
