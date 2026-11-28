@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS requests (
   annee TEXT NOT NULL,
   groupe TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending',
+  admin_message_id INTEGER,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 

@@ -41,6 +41,11 @@ async function ensureSchema() {
     .map((sql) => sql.trim())
     .filter(Boolean);
   for (const sql of statements) await db.execute(sql);
+
+  const columns = await db.execute('PRAGMA table_info(requests)');
+  if (!columns.rows.some((col) => col.name === 'admin_message_id')) {
+    await db.execute('ALTER TABLE requests ADD COLUMN admin_message_id INTEGER');
+  }
 }
 
 function makeHash(annee, author, publishedDate, title, body) {
@@ -257,7 +262,7 @@ async function notifyAdmin() {
   });
   const user = foundUser.rows[0] || {};
 
-  await tgCall('sendMessage', {
+  const sent = await tgCall('sendMessage', {
     chat_id: ADMIN_CHAT_ID,
     text:
       `📥 <b>Nouvelle demande d'accès (#${request.id})</b>\n` +
@@ -275,6 +280,12 @@ async function notifyAdmin() {
       ]
     }
   });
+  if (sent?.message_id) {
+    await db.execute({
+      sql: 'UPDATE requests SET admin_message_id = ? WHERE id = ?',
+      args: [sent.message_id, REQUEST_ID]
+    });
+  }
   console.log(`Demande #${request.id} envoyée à l'admin.`);
 }
 
@@ -309,6 +320,19 @@ async function applyAdminDecision() {
   ]);
 
   if (ADMIN_CHAT_ID) {
+    const msgRow = await db.execute({
+      sql: 'SELECT admin_message_id FROM requests WHERE id = ?',
+      args: [REQUEST_ID]
+    });
+    const messageId = msgRow.rows[0]?.admin_message_id;
+    if (messageId) {
+      await tgCall('editMessageReplyMarkup', {
+        chat_id: ADMIN_CHAT_ID,
+        message_id: messageId,
+        reply_markup: { inline_keyboard: [] }
+      }).catch(() => {});
+    }
+
     await tgCall('sendMessage', {
       chat_id: ADMIN_CHAT_ID,
       text: approved

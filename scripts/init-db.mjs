@@ -16,4 +16,9 @@ const statements = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8
   .filter(Boolean);
 
 for (const sql of statements) await client.execute(sql);
+
+const columns = await client.execute('PRAGMA table_info(requests)');
+if (!columns.rows.some((col) => col.name === 'admin_message_id')) {
+  await client.execute('ALTER TABLE requests ADD COLUMN admin_message_id INTEGER');
+}
 console.log(`Schéma appliqué (${statements.length} tables).`);

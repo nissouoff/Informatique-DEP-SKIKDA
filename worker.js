@@ -83,6 +83,10 @@ async function getDb(env) {
   const db = client(env);
   if (!schemaReady) {
     await db.batch(SCHEMA_STATEMENTS.map((sql) => ({ sql, args: [] })));
+    const columns = await db.execute('PRAGMA table_info(requests)');
+    if (!columns.rows.some((col) => col.name === 'admin_message_id')) {
+      await db.execute('ALTER TABLE requests ADD COLUMN admin_message_id INTEGER');
+    }
     schemaReady = true;
   }
   return db;
@@ -169,6 +173,14 @@ async function upsertTarget(db, chat, ownerId, annee, groupe) {
   });
 }
 
+async function removeKeyboard(env, cb) {
+  await tg(env, 'editMessageReplyMarkup', {
+    chat_id: cb.message.chat.id,
+    message_id: cb.message.message_id,
+    reply_markup: { inline_keyboard: [] }
+  }).catch(() => {});
+}
+
 async function handleCallback(cb, env, db) {
   const data = cb.data || '';
   const fromId = String(cb.from.id);
@@ -204,12 +216,15 @@ async function handleCallback(cb, env, db) {
   const req = await db.execute({ sql: 'SELECT * FROM requests WHERE id = ?', args: [reqId] });
   const request = req.rows[0];
   if (!request || request.status !== 'pending') {
+    await removeKeyboard(env, cb);
     await tg(env, 'sendMessage', {
       chat_id: cb.message.chat.id,
-      text: 'ℹ️ Cette demande a déjà été traitée.'
+      text: `ℹ️ Cette demande a déjà été traitée (${request?.status || 'inconnue'}).`
     });
     return;
   }
+
+  await removeKeyboard(env, cb);
 
   const status = action === 'approve' ? 'approved' : 'rejected';
   await db.batch([
