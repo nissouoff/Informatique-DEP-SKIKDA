@@ -121,6 +121,12 @@ function initDatabase(db) {
       PRIMARY KEY (announcement_id, chat_id)
     );
   `);
+
+  // Migration : ajoute les colonnes manquantes aux bases créées par les versions précédentes
+  const targetColumns = db.prepare('PRAGMA table_info(targets)').all().map((col) => col.name);
+  if (!targetColumns.includes('owner_user_id')) {
+    db.exec('ALTER TABLE targets ADD COLUMN owner_user_id TEXT');
+  }
 }
 
 function makeHash(annee, author, publishedDate, title, body) {
