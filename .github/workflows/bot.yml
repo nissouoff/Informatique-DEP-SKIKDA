@@ -2,7 +2,7 @@ name: DepInfo Skikda Bot
 
 on:
   schedule:
-    - cron: '*/20 * * * *' # Exécution automatique toutes les 20 minutes
+    - cron: '*/2 * * * *' # Exécution automatique toutes les 2 minutes
   workflow_dispatch:       # Permet aussi de le lancer manuellement en 1 clic
 
 permissions:
