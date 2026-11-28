@@ -1,0 +1,39 @@
+name: DepInfo Skikda Bot
+
+on:
+  schedule:
+    - cron: '*/20 * * * *' # Exécution automatique toutes les 20 minutes
+  workflow_dispatch:       # Permet aussi de le lancer manuellement en 1 clic
+
+permissions:
+  contents: write          # Nécessaire pour sauvegarder depinfo.sqlite dans le repo
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Récupérer le code et la base SQLite
+        uses: actions/checkout@v4
+
+      - name: Installer Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Installer les dépendances
+        run: npm install axios cheerio better-sqlite3 @openrouter/sdk
+
+      - name: Exécuter le bot
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: node bot-actions.js
+
+      - name: Sauvegarder depinfo.sqlite
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add depinfo.sqlite
+          git diff --staged --quiet || git commit -m "chore: update sqlite state"
+          git push
+

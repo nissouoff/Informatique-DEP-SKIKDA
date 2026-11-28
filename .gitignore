@@ -1,0 +1,4 @@
+node_modules/
+depinfo.sqlite-wal
+depinfo.sqlite-shm
+*.log
