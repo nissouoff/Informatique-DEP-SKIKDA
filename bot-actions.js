@@ -102,21 +102,31 @@ function normalizeText(value) {
     .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06F0));
 }
 
+// Toutes les dates sont manipulées en heure d'Algérie (UTC+1), quel que soit
+// le fuseau de la machine qui exécute le workflow.
+const ALGERIA_TZ = 'Africa/Algiers';
+
 function startOfToday() {
-  const now = new Date();
-  return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: ALGERIA_TZ,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(new Date());
+  const value = (type) => Number(parts.find((part) => part.type === type)?.value);
+  return new Date(Date.UTC(value('year'), value('month') - 1, value('day')));
 }
 
 function buildDate(day, month, year) {
   const monthNum = typeof month === 'number' ? month : MONTHS[String(month).toLowerCase()];
   if (!monthNum || !day || day < 1 || day > 31) return null;
-  let y = year ? Number(year) : new Date().getFullYear();
+  let y = year ? Number(year) : startOfToday().getUTCFullYear();
   if (!year) {
-    const candidate = new Date(y, monthNum - 1, day);
+    const candidate = new Date(Date.UTC(y, monthNum - 1, day));
     const today = startOfToday();
     if (candidate < new Date(today.getTime() - 30 * 86400000)) y += 1;
   }
-  return new Date(y, monthNum - 1, day);
+  return new Date(Date.UTC(y, monthNum - 1, day));
 }
 
 function parseDateString(value) {
@@ -279,8 +289,11 @@ function extractEventDateTime(item) {
     }
   }
 
-  const event = new Date(upcoming[0]);
-  event.setHours(hours, minutes, 0, 0);
+  const date = upcoming[0];
+  // 14h local = 13h UTC (l'Algérie est en UTC+1, sans heure d'été).
+  const event = new Date(
+    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), hours - 1, minutes)
+  );
   return event.toISOString();
 }
 
@@ -539,6 +552,7 @@ async function managePinnedMessages() {
       inTwentyHours <= 20 * 60 * 60 * 1000
     ) {
       const when = new Date(eventTime).toLocaleString('fr-FR', {
+        timeZone: ALGERIA_TZ,
         weekday: 'long',
         day: 'numeric',
         month: 'long',
