@@ -73,6 +73,7 @@ async function ensureSchema() {
   await ensureColumn('requests', 'decision_notified', 'INTEGER DEFAULT 0');
   await ensureColumn('announcements', 'is_important', 'INTEGER DEFAULT 0');
   await ensureColumn('announcements', 'event_at', 'TEXT');
+  await ensureColumn('announcements', 'download_url', 'TEXT');
   await ensureColumn('deliveries', 'message_id', 'INTEGER');
   await ensureColumn('deliveries', 'pinned', 'INTEGER DEFAULT 0');
   await ensureColumn('deliveries', 'reminded', 'INTEGER DEFAULT 0');
@@ -249,6 +250,30 @@ async function scrapeByYear(annee) {
       .filter(Boolean)
       .join('\n');
 
+    // Lien direct vers le fichier joint (ex. « Télécharger 📎 » sur le site).
+    const attachment = card
+      .find('a')
+      .filter((_, el) => {
+        const href = $(el).attr('href') || '';
+        const label = $(el).text().trim().toLowerCase();
+        return (
+          href.includes('/storage/uploads/') ||
+          label.includes('télécharger') ||
+          label.includes('telecharger') ||
+          $(el).hasClass('text-danger')
+        );
+      })
+      .first();
+    const rawDownload = attachment.attr('href');
+    let downloadUrl = null;
+    if (rawDownload) {
+      try {
+        downloadUrl = new URL(rawDownload, TARGET_URL).toString();
+      } catch {
+        downloadUrl = rawDownload;
+      }
+    }
+
     if (title || body) {
       items.push({
         hash: makeHash(annee, author, publishedDate, title, body),
@@ -256,7 +281,8 @@ async function scrapeByYear(annee) {
         author,
         publishedDate,
         title,
-        body
+        body,
+        downloadUrl
       });
     }
   });
@@ -324,6 +350,23 @@ function escapeHtml(value) {
     .replace(/>/g, '&gt;');
 }
 
+// On retire les liens « Voir l'annonce / Plus d'infos » que l'IA ajoute par
+// habitude, et on garantit la présence du nom de l'auteur.
+function cleanAiMessage(text, author) {
+  let message = String(text || '')
+    .replace(/<a\b[^>]*href=["'][^"']*depinfoskikda\.com[^"']*["'][^>]*>[\s\S]*?<\/a>/gi, '')
+    .replace(/[^\n]*(?:voir l'annonce|plus d'infos|voir plus|site web)[^\n]*/gi, '')
+    .replace(/[^\n]*depinfoskikda\.com[^\n]*/gi, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  const name = String(author || '').replace(/\s+/g, ' ').trim();
+  if (name && !message.toLowerCase().includes(name.toLowerCase())) {
+    message += `\n\n👤 Auteur : <b>${escapeHtml(name)}</b>`;
+  }
+  return message;
+}
+
 function extractJsonArray(rawText) {
   const cleaned = rawText
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
@@ -349,13 +392,15 @@ Tu es le bot officiel du Département d'Informatique de Skikda.
 Date d'aujourd'hui : ${todayStr}.
 Cible : Année = ${cfg.annee}, Section = ${cfg.section || '1'}, Groupe = ${cfg.groupe || '4'}.
 
+Auteur des annonces : ${cfg.author || 'voir champ author de chaque annonce'}.
+
 Nouvelles annonces non encore vues :
 ${JSON.stringify(newAds, null, 2)}
 
 Consignes STRICTES :
 1. Lis chaque annonce et cherche la date de l'événement (pas la date de publication). "is_relevant" = false si TOUTES les dates trouvées sont antérieures à aujourd'hui (${todayStr}), ou si l'annonce ne concerne que d'autres groupes que ${cfg.groupe || '4'} ou d'autres sections que ${cfg.section || '1'}. Sinon true.
 2. "priority_score" : 90-100 si demain/48h, 70-89 cette semaine, 40-69 sinon.
-3. "ai_message" : message Telegram vivant, clair, avec emojis, horaire mis en gras (<b>...</b>) et lien https://depinfoskikda.com/ en bas. Utilise uniquement les balises HTML Telegram (<b>, <i>, <code>, <a href="...">).
+3. "ai_message" : message Telegram vivant, clair, avec emojis, horaire mis en gras (<b>...</b>). N'AJOUTE AUCUN lien vers le site (« Voir l'annonce », « Plus d'infos », etc.) : le bot s'en charge séparément. Utilise uniquement les balises HTML Telegram (<b>, <i>, <code>).
 
 4. "is_important" : true pour une interrogation, un examen, un contrôle, un ajout d'heure ou de séance, une absence de professeur, un changement de salle, un report ou une annulation. false pour une information calme (cours, document, rappel général).
 5. "event_at" : date et heure de l'événement au format ISO local "AAAA-MM-JJTHH:mm", déduites du texte de l'annonce (pas la date de publication).
@@ -424,8 +469,8 @@ async function syncAndSendForTargets(targetList) {
         sql: `
           INSERT OR IGNORE INTO announcements
             (hash, annee, author, published_date, title, body, priority_score, badge_urgence, ai_message,
-             is_relevant, is_important, event_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             is_relevant, is_important, event_at, download_url)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `,
         args: [
           item.hash,
@@ -436,10 +481,14 @@ async function syncAndSendForTargets(targetList) {
           item.body,
           Number(ai.priority_score) || 50,
           ai.badge_urgence || '📢 INFO',
-          ai.ai_message || `📌 <b>${item.title}</b>\n\n${item.body}`,
+          cleanAiMessage(
+            ai.ai_message || `📌 <b>${escapeHtml(item.title)}</b>\n\n${escapeHtml(item.body)}`,
+            item.author
+          ),
           relevant ? 1 : 0,
           relevant && isImportantAnnouncement(item, ai) ? 1 : 0,
-          relevant ? extractEventDateTime(item) || ai.event_at || null : null
+          relevant ? extractEventDateTime(item) || ai.event_at || null : null,
+          item.downloadUrl || null
         ]
       });
     }
@@ -464,12 +513,20 @@ async function syncAndSendForTargets(targetList) {
     const due = pending.rows.filter((ad) => isAnnouncementRelevant(ad, target));
 
     for (const ad of due) {
-      const sent = await tgCall('sendMessage', {
+      const payload = {
         chat_id: String(target.chat_id),
         text: ad.ai_message,
         parse_mode: 'HTML',
         disable_web_page_preview: true
-      });
+      };
+      if (ad.download_url) {
+        payload.reply_markup = {
+          inline_keyboard: [
+            [{ text: '📎 Télécharger', url: ad.download_url }]
+          ]
+        };
+      }
+      const sent = await tgCall('sendMessage', payload);
       const messageId = sent?.message_id || null;
       await db.execute({
         sql: `INSERT OR REPLACE INTO deliveries
@@ -565,8 +622,7 @@ async function managePinnedMessages() {
           `⏰ <b>Rappel — l'événement approche !</b>\n` +
           `${row.title ? `<b>${escapeHtml(row.title)}</b>\n` : ''}` +
           `📅 ${when}\n\n` +
-          `Plus que quelques heures avant le début. Rendez-vous sur ` +
-          `<a href="https://depinfoskikda.com/">depinfoskikda.com</a>`,
+          `Plus que quelques heures avant le début.`,
         parse_mode: 'HTML',
         disable_web_page_preview: true
       });
@@ -726,6 +782,47 @@ async function scheduledRun() {
   console.log(`Scraping planifié terminé (${found.rows.length} groupe(s)).`);
 }
 
+// Maintenance : corrige les messages déjà envoyés (liens retirés, auteur ajouté,
+// bouton de téléchargement) sans renvoyer d'annonce en double.
+async function refreshDeliveredMessages() {
+  const { rows } = await db.execute(`
+    SELECT d.chat_id, d.message_id, a.id AS announcement_id,
+           a.ai_message, a.author, a.download_url
+    FROM deliveries d
+    JOIN announcements a ON a.id = d.announcement_id
+    WHERE d.message_id IS NOT NULL
+  `);
+
+  for (const row of rows) {
+    const text = cleanAiMessage(row.ai_message, row.author);
+    if (text !== row.ai_message) {
+      await db.execute({
+        sql: 'UPDATE announcements SET ai_message = ? WHERE id = ?',
+        args: [text, row.announcement_id]
+      });
+    }
+    const payload = {
+      chat_id: row.chat_id,
+      message_id: row.message_id,
+      text,
+      parse_mode: 'HTML',
+      disable_web_page_preview: true
+    };
+    if (row.download_url) {
+      payload.reply_markup = {
+        inline_keyboard: [[{ text: '📎 Télécharger', url: row.download_url }]]
+      };
+    }
+    try {
+      await tgCall('editMessageText', payload);
+      console.log(`Message ${row.message_id} mis à jour dans ${row.chat_id}.`);
+    } catch (err) {
+      console.log(`Mise à jour impossible pour ${row.message_id} : ${err.message}`);
+    }
+    await sleep(1100);
+  }
+}
+
 async function main() {
   await ensureSchema();
   console.log(`Mode : ${MODE}`);
@@ -739,6 +836,9 @@ async function main() {
       break;
     case 'scrape':
       await scrapeForChat();
+      break;
+    case 'refresh':
+      await refreshDeliveredMessages();
       break;
     default:
       await scheduledRun();

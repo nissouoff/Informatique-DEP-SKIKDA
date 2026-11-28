@@ -6,7 +6,7 @@ on:
   workflow_dispatch:       # Déclenché en direct par le Worker Cloudflare
     inputs:
       mode:
-        description: 'Mode: admin_request | admin_decision | scrape | scheduled'
+        description: 'Mode: admin_request | admin_decision | scrape | refresh | scheduled'
         required: true
         default: 'scheduled'
         type: choice
@@ -15,6 +15,7 @@ on:
           - admin_request
           - admin_decision
           - scrape
+          - refresh
       action:
         description: 'approve ou reject (admin_decision)'
         required: false

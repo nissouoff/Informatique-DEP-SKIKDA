@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS announcements (
   is_relevant INTEGER DEFAULT 1,
   is_important INTEGER DEFAULT 0,
   event_at TEXT,
+  download_url TEXT,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 

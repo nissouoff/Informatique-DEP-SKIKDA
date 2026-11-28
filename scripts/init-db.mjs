@@ -27,6 +27,7 @@ await ensureColumn('requests', 'admin_message_id', 'INTEGER');
 await ensureColumn('requests', 'decision_notified', 'INTEGER DEFAULT 0');
 await ensureColumn('announcements', 'is_important', 'INTEGER DEFAULT 0');
 await ensureColumn('announcements', 'event_at', 'TEXT');
+await ensureColumn('announcements', 'download_url', 'TEXT');
 await ensureColumn('deliveries', 'message_id', 'INTEGER');
 await ensureColumn('deliveries', 'pinned', 'INTEGER DEFAULT 0');
 await ensureColumn('deliveries', 'reminded', 'INTEGER DEFAULT 0');
