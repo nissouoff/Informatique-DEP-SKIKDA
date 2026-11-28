@@ -48,7 +48,7 @@ jobs:
           node-version: '22'
 
       - name: Installer les dépendances
-        run: npm install axios cheerio @openrouter/sdk @libsql/client
+        run: npm ci
 
       - name: Exécuter le job demandé
         env:
