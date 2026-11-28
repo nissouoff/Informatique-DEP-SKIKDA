@@ -317,6 +317,7 @@ async function processUpdates(db) {
     allowed_updates: ['message', 'channel_post', 'callback_query', 'my_chat_member']
   });
 
+  console.log(`getUpdates : ${updates?.length || 0} mise(s) à jour récupérée(s)`);
   if (!updates || updates.length === 0) return;
 
   const getUser = db.prepare('SELECT * FROM users WHERE user_id = ?');
@@ -654,6 +655,9 @@ async function run() {
   initDatabase(db);
 
   try {
+    const me = await tgCall('getMe');
+    console.log(`Bot connecté : @${me.username} (id: ${me.id})`);
+
     await processUpdates(db);
 
     // Envoi automatique périodique vers les groupes/canaux déjà actifs
@@ -668,6 +672,6 @@ async function run() {
 }
 
 run().catch((err) => {
-  console.error('Erreur fatale :', err.message);
+  console.error('Erreur fatale :', err.response?.data || err);
   process.exit(1);
 });
