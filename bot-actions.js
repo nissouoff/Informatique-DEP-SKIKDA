@@ -80,6 +80,120 @@ function makeHash(annee, author, publishedDate, title, body) {
     .digest('hex');
 }
 
+const MONTHS = {
+  janvier: 1, fevrier: 2, 'février': 2, mars: 3, avril: 4, mai: 5, juin: 6,
+  juillet: 7, aout: 8, 'août': 8, septembre: 9, octobre: 10, novembre: 11,
+  decembre: 12, 'décembre': 12,
+  january: 1, february: 2, march: 3, april: 4, may: 5, june: 6, july: 7,
+  august: 8, september: 9, october: 10, november: 11, december: 12,
+  'يناير': 1, 'فبراير': 2, 'مارس': 3, 'أبريل': 4, 'مايو': 5, 'يونيو': 6,
+  'يوليو': 7, 'أغسطس': 8, 'سبتمبر': 9, 'أكتوبر': 10, 'نوفمبر': 11,
+  'ديسمبر': 12
+};
+
+function normalizeText(value) {
+  return String(value || '')
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06F0));
+}
+
+function startOfToday() {
+  const now = new Date();
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+}
+
+function buildDate(day, month, year) {
+  const monthNum = typeof month === 'number' ? month : MONTHS[String(month).toLowerCase()];
+  if (!monthNum || !day || day < 1 || day > 31) return null;
+  let y = year ? Number(year) : new Date().getFullYear();
+  if (!year) {
+    const candidate = new Date(y, monthNum - 1, day);
+    const today = startOfToday();
+    if (candidate < new Date(today.getTime() - 30 * 86400000)) y += 1;
+  }
+  return new Date(y, monthNum - 1, day);
+}
+
+function parseDateString(value) {
+  const text = normalizeText(value);
+  const match = text.match(/(\d{1,2})\s*\/\s*(\d{1,2})(?:\s*\/\s*(\d{4}))?/);
+  if (!match) return null;
+  return buildDate(Number(match[1]), Number(match[2]), match[3]);
+}
+
+function extractEventDates(text) {
+  const normalized = normalizeText(text).toLowerCase();
+  const dates = [];
+  const monthPattern = Object.keys(MONTHS).join('|');
+
+  const dayFirst = new RegExp(`(\\d{1,2})\\s+(${monthPattern})\\s*(\\d{4})?`, 'gi');
+  let m;
+  while ((m = dayFirst.exec(normalized))) {
+    const d = buildDate(Number(m[1]), m[2], m[3]);
+    if (d) dates.push(d);
+  }
+
+  const monthFirst = new RegExp(`(${monthPattern})\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:\\s+(\\d{4}))?`, 'gi');
+  while ((m = monthFirst.exec(normalized))) {
+    const d = buildDate(Number(m[2]), m[1], m[3]);
+    if (d) dates.push(d);
+  }
+
+  const slash = new RegExp('(\\d{1,2})\\s*/\\s*(\\d{1,2})(?:\\s*/\\s*(\\d{4}))?', 'g');
+  while ((m = slash.exec(normalized))) {
+    const d = parseDateString(m[0]);
+    if (d) dates.push(d);
+  }
+
+  const relative = /(aujourd'hui|aujourdhui|demain|today|tomorrow|cette semaine|this week)/i.test(normalized);
+  return { dates, relative };
+}
+
+function extractGroups(text) {
+  const normalized = normalizeText(text);
+  const groups = new Set();
+  const groupPattern = /(?:groupe|group|فوج|الفوج|الفوجين)\s*([0-9\s,&etو|-]+)/gi;
+  let m;
+  while ((m = groupPattern.exec(normalized))) {
+    for (const n of m[1].match(/\d{1,2}/g) || []) groups.add(Number(n));
+  }
+  const shortPattern = /\bG\s*0?(\d{1,2})\b/gi;
+  while ((m = shortPattern.exec(normalized))) groups.add(Number(m[1]));
+  return groups;
+}
+
+function extractSections(text) {
+  const normalized = normalizeText(text);
+  const sections = new Set();
+  const pattern = /(?:section|الشعبة)\s*0?(\d{1,2})/gi;
+  let m;
+  while ((m = pattern.exec(normalized))) sections.add(Number(m[1]));
+  return sections;
+}
+
+// Filtre déterministe : date passée ou autre groupe/section => on n'envoie pas.
+function isAnnouncementRelevant(item, cfg) {
+  const text = `${item.title || ''}\n${item.body || ''}`;
+  const groups = extractGroups(text);
+  const targetGroup = Number(cfg.groupe);
+  if (groups.size && !groups.has(targetGroup)) return false;
+
+  const sections = extractSections(text);
+  const targetSection = Number(cfg.section || '1');
+  if (sections.size && !sections.has(targetSection)) return false;
+
+  const today = startOfToday();
+  const { dates, relative } = extractEventDates(text);
+  if (dates.length) {
+    return Math.max(...dates.map((d) => d.getTime())) >= today.getTime();
+  }
+
+  const published = parseDateString(item.publishedDate);
+  const recent = published && published >= new Date(today.getTime() - 2 * 86400000);
+  if (relative) return Boolean(recent);
+  return Boolean(recent);
+}
+
 async function scrapeByYear(annee) {
   const { data: html } = await axios.get(TARGET_URL, {
     headers: {
@@ -163,12 +277,12 @@ Cible : Année = ${cfg.annee}, Section = ${cfg.section || '1'}, Groupe = ${cfg.g
 Nouvelles annonces non encore vues :
 ${JSON.stringify(newAds, null, 2)}
 
-Consignes :
-1. "is_relevant" : false si la date de l'événement/interro/examen est DÉJÀ PASSÉE par rapport à aujourd'hui (${todayStr}) ou si ça ne vise que d'autres groupes.
+Consignes STRICTES :
+1. Lis chaque annonce et cherche la date de l'événement (pas la date de publication). "is_relevant" = false si TOUTES les dates trouvées sont antérieures à aujourd'hui (${todayStr}), ou si l'annonce ne concerne que d'autres groupes que ${cfg.groupe || '4'} ou d'autres sections que ${cfg.section || '1'}. Sinon true.
 2. "priority_score" : 90-100 si demain/48h, 70-89 cette semaine, 40-69 sinon.
 3. "ai_message" : message Telegram vivant, clair, avec emojis, horaire mis en gras (<b>...</b>) et lien https://depinfoskikda.com/ en bas. Utilise uniquement les balises HTML Telegram (<b>, <i>, <code>, <a href="...">).
 
-Réponds UNIQUEMENT avec un tableau JSON :
+Réponds UNIQUEMENT avec un tableau JSON contenant EXACTEMENT une entrée par annonce reçue, avec son "hash" :
 [{"hash":"...","is_relevant":true,"priority_score":95,"badge_urgence":"🚨 URGENT","ai_message":"..."}]
 `;
 
@@ -210,11 +324,24 @@ async function syncAndSendForTargets(targetList) {
 
     if (unseen.length === 0) continue;
 
-    const aiResults = await analyzeWithAI(unseen, cfg);
-    const aiMap = new Map(aiResults.map((r) => [r.hash, r]));
+    // 1er filtre déterministe : on ne présente à l'IA que les annonces
+    // dont la date n'est pas passée et qui visent la bonne classe.
+    const candidates = unseen.filter((item) => isAnnouncementRelevant(item, cfg));
+    console.log(
+      `${cfg.annee} / Groupe ${cfg.groupe} : ${scraped.length} annonces, ` +
+        `${candidates.length} après filtre date/groupe.`
+    );
+
+    let aiResults = [];
+    if (candidates.length) {
+      aiResults = await analyzeWithAI(candidates, cfg);
+    }
+    const aiMap = new Map(aiResults.filter((r) => r?.hash).map((r) => [r.hash, r]));
+    const candidateHashes = new Set(candidates.map((item) => item.hash));
 
     for (const item of unseen) {
       const ai = aiMap.get(item.hash) || {};
+      const relevant = candidateHashes.has(item.hash) && ai.is_relevant !== false;
       await db.execute({
         sql: `
           INSERT OR IGNORE INTO announcements
@@ -231,7 +358,7 @@ async function syncAndSendForTargets(targetList) {
           Number(ai.priority_score) || 50,
           ai.badge_urgence || '📢 INFO',
           ai.ai_message || `📌 <b>${item.title}</b>\n\n${item.body}`,
-          ai.is_relevant === false ? 0 : 1
+          relevant ? 1 : 0
         ]
       });
     }
@@ -251,7 +378,11 @@ async function syncAndSendForTargets(targetList) {
       args: [String(target.annee), String(target.chat_id)]
     });
 
-    for (const ad of pending.rows) {
+    // Re-vérification à l'envoi : une annonce stockée comme pertinente peut
+    // avoir une date désormais dépassée ou viser un autre groupe.
+    const due = pending.rows.filter((ad) => isAnnouncementRelevant(ad, target));
+
+    for (const ad of due) {
       await tgCall('sendMessage', {
         chat_id: String(target.chat_id),
         text: ad.ai_message,
