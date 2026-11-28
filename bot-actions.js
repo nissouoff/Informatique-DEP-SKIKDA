@@ -854,7 +854,12 @@ async function refreshDeliveredMessages() {
       await tgCall('editMessageText', payload);
       console.log(`Message ${row.message_id} mis à jour dans ${row.chat_id}.`);
     } catch (err) {
-      console.log(`Mise à jour impossible pour ${row.message_id} : ${err.message}`);
+      const description = err?.response?.data?.description || err.message || '';
+      if (/not modified/i.test(description)) {
+        console.log(`Message ${row.message_id} déjà à jour.`);
+      } else {
+        console.log(`Mise à jour impossible pour ${row.message_id} : ${description}`);
+      }
     }
     await sleep(1100);
   }
