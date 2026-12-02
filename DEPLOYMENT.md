@@ -48,6 +48,13 @@ npx wrangler deploy
 
 `GITHUB_TOKEN` doit être un Personal Access Token (classique avec `repo`/`workflow`, ou fine-grained avec **Actions: write**), sinon le Worker ne pourra pas déclencher `workflow_dispatch`.
 
+Le `wrangler.toml` contient un **Cron Trigger Cloudflare** (`*/10 * * * *`) : le Worker déclenche lui-même le workflow `scheduled` toutes les 10 minutes, même si le cron GitHub Actions s'arrête. Le cron GitHub reste en secours. Un déclenchement manuel est aussi possible :
+
+```bash
+curl "https://depinfo-skikda-bot.<TON-SOUS-DOMAINE>.workers.dev/dispatch?secret=TON_WEBHOOK_SECRET&mode=scheduled"
+curl "https://depinfo-skikda-bot.<TON-SOUS-DOMAINE>.workers.dev/dispatch?secret=TON_WEBHOOK_SECRET&mode=scrape&chat_id=-5588620665"
+```
+
 ## 5. Brancher le webhook Telegram
 
 Remplace `TON_WEBHOOK_SECRET` par la même valeur que dans `wrangler secret put WEBHOOK_SECRET` :

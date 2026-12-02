@@ -152,23 +152,34 @@ async function tg(env, method, payload = {}) {
 }
 
 async function dispatchWorkflow(env, inputs) {
-  const res = await fetch(
-    `https://api.github.com/repos/${env.GITHUB_REPO}/actions/workflows/bot.yml/dispatches`,
-    {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${env.GITHUB_TOKEN}`,
-        accept: 'application/vnd.github+json',
-        'x-github-api-version': '2022-11-28',
-        'content-type': 'application/json',
-        'user-agent': 'depinfo-webhook'
-      },
-      body: JSON.stringify({ ref: 'main', inputs })
+  let lastError;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetch(
+        `https://api.github.com/repos/${env.GITHUB_REPO}/actions/workflows/bot.yml/dispatches`,
+        {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${env.GITHUB_TOKEN}`,
+            accept: 'application/vnd.github+json',
+            'x-github-api-version': '2022-11-28',
+            'content-type': 'application/json',
+            'user-agent': 'depinfo-webhook'
+          },
+          body: JSON.stringify({ ref: 'main', inputs })
+        }
+      );
+      if (res.ok) return;
+      const body = await res.text();
+      lastError = new Error(`workflow_dispatch: ${res.status} ${body}`);
+      // 4xx (hors 429) : inutile de réessayer.
+      if (res.status < 500 && res.status !== 429) break;
+    } catch (err) {
+      lastError = err;
     }
-  );
-  if (!res.ok) {
-    throw new Error(`workflow_dispatch: ${res.status} ${await res.text()}`);
+    await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
   }
+  throw lastError;
 }
 
 async function setCommands(env, scope, commands) {
@@ -852,6 +863,16 @@ async function handleUpdate(update, env) {
 }
 
 export default {
+  // Cloudflare Cron Trigger : filet de sécurité si le cron GitHub Actions
+  // s'arrête. Le workflow fait le vrai scraping (Turso + Telegram + IA).
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(
+      dispatchWorkflow(env, { mode: 'scheduled' }).catch((err) =>
+        console.error('Scheduled dispatch error:', err)
+      )
+    );
+  },
+
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
@@ -923,6 +944,26 @@ export default {
         );
       }
       return Response.json(results);
+    }
+
+    if (url.pathname === '/dispatch') {
+      if (url.searchParams.get('secret') !== env.WEBHOOK_SECRET) {
+        return new Response('Forbidden', { status: 403 });
+      }
+      const inputs = { mode: url.searchParams.get('mode') || 'scheduled' };
+      for (const key of ['action', 'request_id', 'user_id', 'chat_id', 'lang']) {
+        const value = url.searchParams.get(key);
+        if (value) inputs[key] = value;
+      }
+      try {
+        await dispatchWorkflow(env, inputs);
+        return Response.json({ ok: true, inputs });
+      } catch (err) {
+        return Response.json(
+          { ok: false, error: String(err?.message || err) },
+          { status: 502 }
+        );
+      }
     }
 
     if (url.pathname !== '/webhook') return new Response('DepInfo bot', { status: 200 });

@@ -212,7 +212,10 @@ function isAnnouncementRelevant(item, cfg) {
     return Math.max(...dates.map((d) => d.getTime())) >= today.getTime();
   }
 
-  const published = parseDateString(item.publishedDate);
+  // Les annonces scrapées utilisent `publishedDate`, les lignes relues depuis
+  // la base utilisent `published_date` : on accepte les deux pour ne pas
+  // rejeter à tort une annonce déjà stockée comme pertinente.
+  const published = parseDateString(item.publishedDate || item.published_date);
   const recent = published && published >= new Date(today.getTime() - 2 * 86400000);
   if (relative) return Boolean(recent);
   return Boolean(recent);
@@ -329,6 +332,20 @@ function extractEventDateTime(item) {
     Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), hours - 1, minutes)
   );
   return event.toISOString();
+}
+
+// Normalise la date d'événement : l'IA renvoie souvent une heure locale
+// algérienne sans fuseau (ex. 2026-12-02T08:00). On la convertit en UTC pour
+// que l'épinglage, le rappel et le désépinglage tombent à la bonne heure.
+function normalizeEventAt(value) {
+  if (!value) return null;
+  const text = String(value).trim();
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?$/.test(text)) {
+    const date = new Date(`${text.replace(' ', 'T')}+01:00`);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+  }
+  const date = new Date(text);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
 }
 
 // Une annonce est "importante" : interro/examen, changement de salle,
@@ -496,7 +513,7 @@ async function syncAndSendForTargets(targetList) {
           ),
           relevant ? 1 : 0,
           relevant && isImportantAnnouncement(item, ai) ? 1 : 0,
-          relevant ? extractEventDateTime(item) || ai.event_at || null : null,
+          relevant ? normalizeEventAt(extractEventDateTime(item) || ai.event_at) : null,
           item.downloadUrl || null
         ]
       });
@@ -594,8 +611,9 @@ async function managePinnedMessages() {
 
   const now = Date.now();
   for (const row of rows) {
-    if (!row.event_at) continue;
-    const eventTime = new Date(row.event_at).getTime();
+    const normalizedEventAt = normalizeEventAt(row.event_at);
+    if (!normalizedEventAt) continue;
+    const eventTime = new Date(normalizedEventAt).getTime();
     if (!Number.isFinite(eventTime)) continue;
 
     if (Number(row.pinned) === 1 && eventTime <= now) {
