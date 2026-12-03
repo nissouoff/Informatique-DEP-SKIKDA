@@ -6,4 +6,4 @@ compatibility_date = "2026-11-28"
 enabled = true
 
 [triggers]
-crons = ["5,15,25,35,45,55 * * * *"]
+crons = ["0 * * * *"]

@@ -48,7 +48,7 @@ npx wrangler deploy
 
 `GITHUB_TOKEN` doit être un Personal Access Token (classique avec `repo`/`workflow`, ou fine-grained avec **Actions: write**), sinon le Worker ne pourra pas déclencher `workflow_dispatch`.
 
-Le `wrangler.toml` contient un **Cron Trigger Cloudflare** (`*/10 * * * *`) : le Worker déclenche lui-même le workflow `scheduled` toutes les 10 minutes, même si le cron GitHub Actions s'arrête. Le cron GitHub reste en secours. Un déclenchement manuel est aussi possible :
+Le `wrangler.toml` contient un **Cron Trigger Cloudflare** (`0 * * * *`) : le Worker déclenche lui-même le workflow `scheduled` une fois par heure, même si le cron GitHub Actions s'arrête. Le cron GitHub reste en secours (même cadence horaire). Un déclenchement manuel est aussi possible :
 
 ```bash
 curl "https://depinfo-skikda-bot.<TON-SOUS-DOMAINE>.workers.dev/dispatch?secret=TON_WEBHOOK_SECRET&mode=scheduled"
@@ -71,7 +71,7 @@ Envoie `/start` au bot : le message de bienvenue et les boutons arrivent immédi
 Choisis une promotion, envoie le numéro de groupe : la demande part à l'admin via le workflow.
 Quand l'admin clique sur ✅, le workflow déclenche l'acceptation et le message à l'utilisateur.
 `/config` (utilisateur accepté) permet de soumettre une nouvelle promotion/groupe. Le bot s'arrête partout jusqu'à acceptation du changement par l'admin.
-`/depinfoski` dans un groupe où le bot est admin lance le scraping immédiatement, puis le workflow rescane le site toutes les 10 minutes. Seuls les administrateurs du groupe peuvent l'utiliser ; si le bot est déjà en marche, il le signale. `/stopdepinfo` (admin du groupe uniquement) l'arrête dans ce groupe et affiche « DEP INFO SKI HORS SERVICE ». Pour que les annonces importantes soient épinglées, le bot doit aussi avoir le droit **« épingler des messages »** dans les droits d'administrateur du groupe.
+`/depinfoski` dans un groupe où le bot est admin lance le scraping immédiatement, puis le workflow rescane le site toutes les heures. Seuls les administrateurs du groupe peuvent l'utiliser ; si le bot est déjà en marche, il le signale. `/stopdepinfo` (admin du groupe uniquement) l'arrête dans ce groupe et affiche « DEP INFO SKI HORS SERVICE ». Pour que les annonces importantes soient épinglées, le bot doit aussi avoir le droit **« épingler des messages »** dans les droits d'administrateur du groupe.
 
 Tant qu'une demande est en attente ou refusée, ajouter le bot admin dans un groupe ne le démarre pas : `/depinfoski` refuse de lancer le scan jusqu'à acceptation.
 

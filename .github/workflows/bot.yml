@@ -2,7 +2,7 @@ name: DepInfo Skikda Bot
 
 on:
   schedule:
-    - cron: '*/10 * * * *' # Scan périodique toutes les 10 minutes
+    - cron: '0 * * * *' # Scan périodique toutes les heures
   workflow_dispatch:       # Déclenché en direct par le Worker Cloudflare
     inputs:
       mode:

@@ -221,6 +221,31 @@ function isAnnouncementRelevant(item, cfg) {
   return Boolean(recent);
 }
 
+// Le site utilise aussi des audiences génériques : « toutes les promos »,
+// « tous les master 1 », « tous les fin cycles »... Une annonce qui vise tout
+// le monde doit être récupérée pour chaque année, sinon elle n'est jamais
+// envoyée aux groupes concernés.
+function badgeCoversAnnee(badge, annee) {
+  const b = String(badge || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const a = String(annee || '').toLowerCase();
+  if (!b || !a) return false;
+  if (b === a) return true;
+  if (/\btoutes?\s+les\s+(promos?|promotions?|niveaux?)\b/.test(b)) return true;
+  if (/\btoutes?\s+les\s+specialites?\b/.test(b)) return true;
+  if (/\bfin\s*s?\s*(?:de\s*)?cycles?\b/.test(b)) {
+    return a.startsWith('licence3') || a.startsWith('master2');
+  }
+  if (/\btoutes?\s+les\s+master\s*1\b/.test(b)) return a.startsWith('master1');
+  if (/\btoutes?\s+les\s+master\s*2\b/.test(b)) return a.startsWith('master2');
+  if (/\btoutes?\s+les\s+licen/.test(b)) return a.startsWith('licence');
+  return false;
+}
+
 async function scrapeByYear(annee) {
   const { data: html } = await axios.get(TARGET_URL, {
     headers: {
@@ -241,7 +266,10 @@ async function scrapeByYear(annee) {
       .get();
     const metaText = head.find('.text-muted').text();
 
-    if (!badges.includes(annee) && !metaText.toLowerCase().includes(annee)) return;
+    const matchesYear =
+      badges.some((badge) => badgeCoversAnnee(badge, annee)) ||
+      metaText.toLowerCase().includes(annee);
+    if (!matchesYear) return;
 
     const author = head.find('h4').first().text().trim().replace(/\s+/g, ' ');
     const dateMatch = metaText.match(/\d{2}\/\d{2}\/\d{4}/);
