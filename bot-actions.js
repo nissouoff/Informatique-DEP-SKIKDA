@@ -248,20 +248,37 @@ function extractSections(text) {
 }
 
 // Filtre déterministe : date passée ou autre groupe/section => on n'envoie pas.
-function isAnnouncementRelevant(item, cfg) {
+// Renvoie aussi la raison, utile pour diagnostiquer un scan qui ne trouve rien.
+function relevanceCheck(item, cfg) {
   const text = `${item.title || ''}\n${item.body || ''}`;
   const groups = extractGroups(text);
   const targetGroup = Number(cfg.groupe);
-  if (groups.size && !groups.has(targetGroup)) return false;
+  if (groups.size && !groups.has(targetGroup)) {
+    return {
+      relevant: false,
+      reason: `groupe(s) ${[...groups].join(',')} != ${targetGroup}`
+    };
+  }
 
   const sections = extractSections(text);
   const targetSection = Number(cfg.section || '1');
-  if (sections.size && !sections.has(targetSection)) return false;
+  if (sections.size && !sections.has(targetSection)) {
+    return {
+      relevant: false,
+      reason: `section(s) ${[...sections].join(',')} != ${targetSection}`
+    };
+  }
 
   const today = startOfToday();
   const { dates, relative } = extractEventDates(text);
   if (dates.length) {
-    return Math.max(...dates.map((d) => d.getTime())) >= today.getTime();
+    const latest = Math.max(...dates.map((d) => d.getTime()));
+    return latest >= today.getTime()
+      ? { relevant: true, reason: 'date future' }
+      : {
+          relevant: false,
+          reason: `date passee (${new Date(latest).toISOString().slice(0, 10)})`
+        };
   }
 
   // Les annonces scrapées utilisent `publishedDate`, les lignes relues depuis
@@ -269,8 +286,21 @@ function isAnnouncementRelevant(item, cfg) {
   // rejeter à tort une annonce déjà stockée comme pertinente.
   const published = parseDateString(item.publishedDate || item.published_date);
   const recent = published && published >= new Date(today.getTime() - 2 * 86400000);
-  if (relative) return Boolean(recent);
-  return Boolean(recent);
+  if (recent) return { relevant: true, reason: 'publication recente' };
+  if (published) {
+    return {
+      relevant: false,
+      reason: `publication ancienne (${published.toISOString().slice(0, 10)})`
+    };
+  }
+  return {
+    relevant: false,
+    reason: `pas de date${relative ? ' (date relative sans annee)' : ''}`
+  };
+}
+
+function isAnnouncementRelevant(item, cfg) {
+  return relevanceCheck(item, cfg).relevant;
 }
 
 // Le site utilise aussi des audiences génériques : « toutes les promos »,
@@ -804,6 +834,20 @@ async function syncAndSendForTargets(targetList) {
       `${cfg.annee} / Groupe ${cfg.groupe} : ${scraped.length} annonces, ` +
         `${candidates.length} après filtre date/groupe.`
     );
+    if (candidates.length === 0) {
+      // Diagnostic compact (sans corps complet) : pourquoi ces annonces sont
+      // rejetées ? Utile quand un scan semble « ne rien faire ».
+      for (const item of toProcess.slice(0, 8)) {
+        const { reason } = relevanceCheck(item, cfg);
+        const title = String(item.title || item.hash || '')
+          .replace(/\s+/g, ' ')
+          .slice(0, 90);
+        console.log(
+          `  rejetée [${cfg.annee}/G${cfg.groupe}/S${cfg.section || '1'}] ` +
+            `"${title}" -> ${reason}`
+        );
+      }
+    }
 
     let aiResults = [];
     if (candidates.length) {
@@ -871,6 +915,19 @@ async function syncAndSendForTargets(targetList) {
     // Re-vérification à l'envoi : une annonce stockée comme pertinente peut
     // avoir une date désormais dépassée ou viser un autre groupe.
     const due = pending.rows.filter((ad) => isAnnouncementRelevant(ad, target));
+    console.log(
+      `${target.annee} / G${target.groupe} (${target.title || target.chat_id}) : ` +
+        `${pending.rows.length} en attente, ${due.length} à envoyer.`
+    );
+    if (pending.rows.length && due.length === 0) {
+      for (const ad of pending.rows.slice(0, 5)) {
+        const { reason } = relevanceCheck(ad, target);
+        const title = String(ad.title || ad.id || '')
+          .replace(/\s+/g, ' ')
+          .slice(0, 90);
+        console.log(`  en attente rejetée "${title}" -> ${reason}`);
+      }
+    }
 
     for (const ad of due) {
       const payload = {
