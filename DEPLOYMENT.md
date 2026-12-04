@@ -123,7 +123,7 @@ Envoie `/start` au bot : le message de bienvenue et les boutons arrivent immédi
 Choisis une promotion, envoie le numéro de groupe : la demande part à l'admin via le workflow.
 Quand l'admin clique sur ✅, le workflow déclenche l'acceptation et le message à l'utilisateur.
 `/config` (utilisateur accepté) permet de soumettre une nouvelle promotion/groupe. Le bot s'arrête partout jusqu'à acceptation du changement par l'admin.
-`/depinfoski` dans un groupe où le bot est admin lance le scraping immédiatement, puis le workflow rescane le site toutes les heures. Seuls les administrateurs du groupe peuvent l'utiliser ; si le bot est déjà en marche, il le signale. `/stopdepinfo` (admin du groupe uniquement) l'arrête dans ce groupe et affiche « DEP INFO SKI HORS SERVICE ». Pour que les annonces importantes soient épinglées, le bot doit aussi avoir le droit **« épingler des messages »** dans les droits d'administrateur du groupe.
+`/depinfoski` dans un groupe où le bot est admin lance le scraping immédiatement, puis le workflow rescane le site toutes les heures. Seuls les administrateurs du groupe peuvent l'utiliser ; si le bot est déjà en marche, il le signale. À la fin du scan manuel, le bot poste un message récapitulatif (« analyse terminée : N annonce(s) envoyée(s) » ou « aucune nouvelle annonce pertinente »), pour qu'un scan sans résultat ne soit pas confondu avec un scan qui ne démarre pas. `/stopdepinfo` (admin du groupe uniquement) l'arrête dans ce groupe et affiche « DEP INFO SKI HORS SERVICE ». Pour que les annonces importantes soient épinglées, le bot doit aussi avoir le droit **« épingler des messages »** dans les droits d'administrateur du groupe.
 
 `/askdepinfo est-ce qu'on a un TD demain ?` peut être envoyé par n'importe quel membre : le bot répond « attends je vérifie », puis donne la réponse (ou un refus). Une deuxième question dans la même minute reçoit le temps d'attente restant.
 
@@ -138,7 +138,7 @@ Les messages générés par le bot (hors texte des annonces) et les descriptions
 - Le webhook Telegram est protégé par `x-telegram-bot-api-secret-token` (comparaison à temps constant).
 - `/setup`, `/commands` et `/dispatch` exigent le secret en en-tête (`Authorization: Bearer ...` ou `x-webhook-secret`). Le paramètre `?secret=` n'est conservé que pour compatibilité.
 - `/dispatch` n'accepte qu'une liste fermée de modes (`scheduled`, `admin_request`, `admin_decision`, `scrape`, `refresh`, `ask`).
-- Les boutons ✅/❌ et les boutons `adminchk:*` ne fonctionnent que pour `ADMIN_CHAT_ID` ; les commandes de groupe (`/depinfoski`, `/stopdepinfo`) vérifient les droits admin du groupe.
+- Les boutons ✅/❌ ne fonctionnent que pour `ADMIN_CHAT_ID` ; les boutons `adminchk:*` (relancer/arrêter après départ de l'admin propriétaire) sont réservés au propriétaire du groupe (`targets.owner_user_id`) et au développeur en secours ; les commandes de groupe (`/depinfoski`, `/stopdepinfo`) vérifient les droits admin du groupe.
 - Toutes les requêtes SQL sont paramétrées et les textes injectés dans les messages HTML sont échappés.
 - `/askdepinfo` est limité à 500 caractères, verrouillé 60 s par groupe, et le prompt IA traite la question et les annonces comme des **données non fiables** (pas d'instructions exécutées, pas de liens).
 

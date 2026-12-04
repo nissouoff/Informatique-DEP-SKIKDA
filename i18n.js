@@ -61,6 +61,12 @@ const DICT = {
     started:
       '✅ <b>DEP INFO SKI en marche</b> !\n' +
       '⏳ Scan en cours pour <b>{year} — Groupe {groupe}</b>...',
+    scan_done_none:
+      '✅ <b>Analyse terminée.</b>\n' +
+      'Aucune nouvelle annonce pertinente pour <b>{year} — Groupe {groupe}</b> pour le moment.',
+    scan_done_sent:
+      '✅ <b>Analyse terminée.</b>\n' +
+      '{count} nouvelle(s) annonce(s) envoyée(s) pour <b>{year} — Groupe {groupe}</b>.',
     stopped:
       '🛑 <b>DEP INFO SKI HORS SERVICE</b>\n' +
       'Le bot n\'enverra plus d\'annonces dans ce groupe. Tape <code>/depinfoski</code> pour le relancer.',
@@ -218,6 +224,12 @@ const DICT = {
     started:
       '✅ <b>DEP INFO SKI is running</b>!\n' +
       '⏳ Scanning <b>{year} — Group {groupe}</b>...',
+    scan_done_none:
+      '✅ <b>Scan complete.</b>\n' +
+      'No new relevant announcement for <b>{year} — Group {groupe}</b> right now.',
+    scan_done_sent:
+      '✅ <b>Scan complete.</b>\n' +
+      '{count} new announcement(s) sent for <b>{year} — Group {groupe}</b>.',
     stopped:
       '🛑 <b>DEP INFO SKI HORS SERVICE</b>\n' +
       'The bot will no longer send announcements here. Type <code>/depinfoski</code> to restart it.',
@@ -375,6 +387,12 @@ const DICT = {
     started:
       '✅ <b>DEP INFO SKI يعمل الآن!</b>\n' +
       '⏳ جاري فحص <b>{year} — الفوج {groupe}</b>...',
+    scan_done_none:
+      '✅ <b>انتهى الفحص.</b>\n' +
+      'لا يوجد إعلان جديد ذو صلة بـ <b>{year} — الفوج {groupe}</b> حالياً.',
+    scan_done_sent:
+      '✅ <b>انتهى الفحص.</b>\n' +
+      'تم إرسال {count} إعلاناً جديداً لـ <b>{year} — الفوج {groupe}</b>.',
     stopped:
       '🛑 <b>DEP INFO SKI HORS SERVICE</b>\n' +
       'لن يرسل البوت أي إعلانات في هذه المجموعة. اكتب <code>/depinfoski</code> لإعادة التشغيل.',

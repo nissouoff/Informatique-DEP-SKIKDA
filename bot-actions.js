@@ -794,13 +794,16 @@ Réponds UNIQUEMENT avec un tableau JSON contenant EXACTEMENT une entrée par an
 }
 
 async function syncAndSendForTargets(targetList) {
-  if (!targetList || targetList.length === 0) return;
+  if (!targetList || targetList.length === 0) return 0;
 
   // Contrôle avant envoi : l'admin qui a fait approuver le bot doit toujours
   // être administrateur du groupe.
   targetList = await filterTargetsWithOwnerAdmin(targetList);
-  if (targetList.length === 0) return;
+  // Toutes les cibles ont été écartées (admin parti, bot retiré...) : on ne
+  // prétend pas qu'un scan « terminé » a eu lieu.
+  if (targetList.length === 0) return null;
 
+  let totalSent = 0;
   const uniqueConfigs = new Map();
   for (const item of targetList) {
     const key = `${item.annee}|${item.section || '1'}|${item.groupe || '4'}`;
@@ -838,6 +841,7 @@ async function syncAndSendForTargets(targetList) {
       // Diagnostic compact (sans corps complet) : pourquoi ces annonces sont
       // rejetées ? Utile quand un scan semble « ne rien faire ».
       const byReason = new Map();
+      const details = [];
       for (const item of toProcess) {
         const { reason } = relevanceCheck(item, cfg);
         const category = reason.replace(/\s*\(.*\)\s*$/, '');
@@ -846,11 +850,14 @@ async function syncAndSendForTargets(targetList) {
           .replace(/\s+/g, ' ')
           .slice(0, 80);
         const published = item.publishedDate || item.published_date || '?';
-        console.log(
+        details.push(
           `  rejetée [${cfg.annee}/G${cfg.groupe}/S${cfg.section || '1'}] ` +
             `(pub ${published}) "${title}" -> ${reason}`
         );
       }
+      // Détail complet seulement pour un scan manuel (/depinfoski) : les
+      // scans horaires n'ont pas besoin de ce bruit.
+      if (MODE === 'scrape') details.forEach((line) => console.log(line));
       console.log(
         `  résumé rejets : ` +
           [...byReason].map(([k, v]) => `${k}=${v}`).join(', ')
@@ -953,6 +960,7 @@ async function syncAndSendForTargets(targetList) {
       }
       const sent = await tgCall('sendMessage', payload);
       const messageId = sent?.message_id || null;
+      totalSent += 1;
       // `payload.chat_id` peut avoir changé si le groupe est devenu un
       // supergroupe pendant l'envoi : on enregistre la livraison sur le
       // nouvel identifiant pour ne jamais renvoyer l'annonce.
@@ -996,6 +1004,7 @@ async function syncAndSendForTargets(targetList) {
   }
 
   await managePinnedMessages();
+  return totalSent;
 }
 
 // Épingle : on retire les messages importants une fois l'événement passé,
@@ -1658,8 +1667,39 @@ async function scrapeForChat() {
     : null;
   if (String(owner?.rows[0]?.status || '') !== 'approved') return;
 
-  await syncAndSendForTargets([target]);
-  console.log(`Scraping terminé pour ${target.title || CHAT_ID}.`);
+  const sent = await syncAndSendForTargets([target]);
+
+  // Retour visible après un scan manuel (/depinfoski) : sans ce message, un
+  // scan qui ne trouve rien est indiscernable d'un scan qui ne démarre pas.
+  if (typeof sent === 'number') {
+    const groupLang = target.lang || LANG;
+    const text =
+      sent > 0
+        ? t(groupLang, 'scan_done_sent', {
+            count: String(sent),
+            year: target.annee,
+            groupe: target.groupe
+          })
+        : t(groupLang, 'scan_done_none', {
+            year: target.annee,
+            groupe: target.groupe
+          });
+    await tgCall('sendMessage', {
+      chat_id: String(target.chat_id || CHAT_ID),
+      text,
+      parse_mode: 'HTML'
+    }).catch((err) => {
+      console.log(
+        `Message de fin de scan impossible dans ${target.title || CHAT_ID} : ` +
+          `${err?.response?.data?.description || err.message}`
+      );
+    });
+  }
+
+  console.log(
+    `Scraping terminé pour ${target.title || CHAT_ID}` +
+      (typeof sent === 'number' ? ` (${sent} envoyée(s)).` : '.')
+  );
 }
 
 async function scheduledRun() {
