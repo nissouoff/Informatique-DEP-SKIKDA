@@ -40,14 +40,32 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function migrateChatId(oldId, newId) {
   if (!oldId || !newId || oldId === newId) return;
   try {
-    await db.execute({
-      sql: 'UPDATE targets SET chat_id = ? WHERE chat_id = ?',
-      args: [newId, oldId]
+    const existing = await db.execute({
+      sql: 'SELECT 1 FROM targets WHERE chat_id = ?',
+      args: [newId]
     });
-    await db.execute({
-      sql: 'UPDATE deliveries SET chat_id = ? WHERE chat_id = ?',
-      args: [newId, oldId]
-    });
+    if (existing.rows.length) {
+      // La cible du supergroupe a déjà été créée (ex. /depinfoski après la
+      // conversion) : on fusionne les livraisons puis on retire l'ancienne.
+      await db.execute({
+        sql: `INSERT OR IGNORE INTO deliveries
+                (announcement_id, chat_id, message_id, pinned, reminded, sent_at)
+              SELECT announcement_id, ?, message_id, pinned, reminded, sent_at
+              FROM deliveries WHERE chat_id = ?`,
+        args: [newId, oldId]
+      });
+      await db.execute({ sql: 'DELETE FROM deliveries WHERE chat_id = ?', args: [oldId] });
+      await db.execute({ sql: 'DELETE FROM targets WHERE chat_id = ?', args: [oldId] });
+    } else {
+      await db.execute({
+        sql: 'UPDATE targets SET chat_id = ? WHERE chat_id = ?',
+        args: [newId, oldId]
+      });
+      await db.execute({
+        sql: 'UPDATE deliveries SET chat_id = ? WHERE chat_id = ?',
+        args: [newId, oldId]
+      });
+    }
     console.log(`Chat ${oldId} migré vers ${newId} (supergroupe).`);
   } catch (err) {
     console.error(`Migration ${oldId} -> ${newId} impossible : ${err.message}`);
