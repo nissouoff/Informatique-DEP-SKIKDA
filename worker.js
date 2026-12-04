@@ -181,6 +181,15 @@ function requestSecret(request, url) {
   );
 }
 
+// La décision relancer/arrêter appartient au propriétaire qui a activé le
+// bot. Le développeur reste autorisé en secours.
+function canDecideOwnerCheck(target, fromId, adminChatId) {
+  if (!target) return false;
+  const isOwner = String(target.owner_user_id || '') === String(fromId);
+  const isDev = Boolean(adminChatId) && String(fromId) === String(adminChatId);
+  return isOwner || isDev;
+}
+
 async function tg(env, method, payload = {}) {
   const res = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/${method}`, {
     method: 'POST',
@@ -428,10 +437,7 @@ async function handleCallback(cb, env, db) {
     const target = found.rows[0];
     // La décision appartient au propriétaire qui a activé le bot. Le
     // développeur reste autorisé en secours (DM de secours ou anciens boutons).
-    const isOwner = target && String(target.owner_user_id || '') === fromId;
-    const isDev =
-      Boolean(env.ADMIN_CHAT_ID) && fromId === String(env.ADMIN_CHAT_ID);
-    if (!target || (!isOwner && !isDev)) return;
+    if (!canDecideOwnerCheck(target, fromId, env.ADMIN_CHAT_ID)) return;
 
     const lang = langOf(cb.from);
     const title = escapeHtml(target.title || chatId);
