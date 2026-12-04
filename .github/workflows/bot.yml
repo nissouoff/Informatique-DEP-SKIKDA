@@ -6,7 +6,7 @@ on:
   workflow_dispatch:       # Déclenché en direct par le Worker Cloudflare
     inputs:
       mode:
-        description: 'Mode: admin_request | admin_decision | scrape | refresh | scheduled'
+        description: 'Mode: admin_request | admin_decision | scrape | refresh | scheduled | ask'
         required: true
         default: 'scheduled'
         type: choice
@@ -16,6 +16,7 @@ on:
           - admin_decision
           - scrape
           - refresh
+          - ask
       action:
         description: 'approve ou reject (admin_decision)'
         required: false
@@ -36,12 +37,26 @@ on:
         description: 'Langue Telegram (fr, en, ar)'
         required: false
         type: string
+      question:
+        description: 'Question /askdepinfo (max 500 caracteres)'
+        required: false
+        type: string
+      question_message_id:
+        description: 'ID du message de la question'
+        required: false
+        type: string
+      user_name:
+        description: 'Nom affiche de l utilisateur qui pose la question'
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: depinfo-bot
+  # Les questions tournent en parallele par groupe et ne bloquent pas le scan
+  # horaire (qui reste serialise dans le groupe "bot").
+  group: depinfo-${{ (inputs.mode == 'ask') && inputs.chat_id || 'bot' }}
   cancel-in-progress: false
 
 jobs:
@@ -72,4 +87,7 @@ jobs:
           USER_ID: ${{ inputs.user_id || '' }}
           CHAT_ID: ${{ inputs.chat_id || '' }}
           LANG: ${{ inputs.lang || 'fr' }}
+          QUESTION: ${{ inputs.question || '' }}
+          QUESTION_MESSAGE_ID: ${{ inputs.question_message_id || '' }}
+          USER_NAME: ${{ inputs.user_name || '' }}
         run: node bot-actions.js

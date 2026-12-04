@@ -80,7 +80,22 @@ const SCHEMA_STATEMENTS = [
     pinned INTEGER DEFAULT 0,
     reminded INTEGER DEFAULT 0,
     PRIMARY KEY (announcement_id, chat_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS ask_locks (
+    chat_id TEXT PRIMARY KEY,
+    asked_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
   )`
+];
+
+const ASK_COOLDOWN_SECONDS = 60;
+const ASK_MAX_LENGTH = 500;
+const DISPATCH_MODES = [
+  'scheduled',
+  'admin_request',
+  'admin_decision',
+  'scrape',
+  'refresh',
+  'ask'
 ];
 
 let schemaReady = false;
@@ -139,6 +154,31 @@ function escapeHtml(value) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
+}
+
+// Comparaison à temps constant pour les secrets d'administration.
+function safeEqual(a, b) {
+  const left = String(a || '');
+  const right = String(b || '');
+  if (!left || !right || left.length !== right.length) return false;
+  let diff = 0;
+  for (let i = 0; i < left.length; i++) {
+    diff |= left.charCodeAt(i) ^ right.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+// Le secret peut venir d'un en-tête (recommandé) ou, pour compatibilité,
+// de l'ancien paramètre ?secret=... des URLs.
+function requestSecret(request, url) {
+  const auth = request.headers.get('authorization') || '';
+  const bearer = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+  return (
+    bearer ||
+    request.headers.get('x-webhook-secret') ||
+    url.searchParams.get('secret') ||
+    ''
+  );
 }
 
 async function tg(env, method, payload = {}) {
@@ -397,7 +437,7 @@ async function handleCallback(cb, env, db) {
       return;
     }
 
-    const title = target.title || chatId;
+    const title = escapeHtml(target.title || chatId);
     if (action === 'keep') {
       await db.execute({
         sql: 'UPDATE targets SET active = bot_admin, admin_override = 1 WHERE chat_id = ?',
@@ -433,6 +473,13 @@ async function handleCallback(cb, env, db) {
 
   const match = data.match(/^(approve|reject):(\d+)$/);
   if (!match) return;
+
+  // Seul le développeur (ADMIN_CHAT_ID) peut accepter ou refuser une demande.
+  // Cela protège aussi contre un clic sur un bouton transféré.
+  if (!env.ADMIN_CHAT_ID || fromId !== String(env.ADMIN_CHAT_ID)) {
+    await removeKeyboard(env, cb);
+    return;
+  }
 
   const [, action, rawId] = match;
   const reqId = Number(rawId);
@@ -651,6 +698,134 @@ async function handleStopDepinfo(msg, env, db) {
     text: t(lang, 'stopped'),
     parse_mode: 'HTML'
   }).catch(() => {});
+}
+
+function askQuestionFromText(text) {
+  return String(text || '')
+    .trim()
+    .replace(/^\/askdepinfo(@\w+)?\s*/i, '')
+    .trim();
+}
+
+// /askdepinfo : ouvert à tous les membres du groupe. La question est traitée
+// immédiatement par le Worker (message « vivant » + verrou de 60 s), puis le
+// vrai travail (scraping + IA) est fait par le workflow GitHub en mode `ask`.
+async function handleAskDepinfo(msg, env, db) {
+  const chat = msg.chat;
+  const from = msg.from || {};
+  if (!['group', 'supergroup'].includes(chat.type)) return;
+  if (from.is_bot) return;
+
+  const senderId = String(from.id || '');
+  if (!senderId) return;
+
+  const lang = langOf(from);
+  const question = askQuestionFromText(msg.text);
+  const displayName =
+    [from.first_name, from.last_name].filter(Boolean).join(' ') ||
+    from.username ||
+    'membre';
+
+  const found = await db.execute({
+    sql: `SELECT tg.*, u.status AS owner_status
+          FROM targets tg
+          LEFT JOIN users u ON u.user_id = tg.owner_user_id
+          WHERE tg.chat_id = ?`,
+    args: [String(chat.id)]
+  });
+  const target = found.rows[0];
+  if (
+    !target ||
+    Number(target.active) !== 1 ||
+    Number(target.bot_admin) !== 1 ||
+    String(target.owner_status || '') !== 'approved'
+  ) {
+    await tg(env, 'sendMessage', {
+      chat_id: chat.id,
+      text: t(lang, 'ask_not_running'),
+      parse_mode: 'HTML'
+    }).catch(() => {});
+    return;
+  }
+
+  if (!question) {
+    await tg(env, 'sendMessage', {
+      chat_id: chat.id,
+      text: t(lang, 'ask_usage'),
+      parse_mode: 'HTML',
+      reply_to_message_id: msg.message_id,
+      allow_sending_without_reply: true
+    }).catch(() => {});
+    return;
+  }
+
+  if (question.length > ASK_MAX_LENGTH) {
+    await tg(env, 'sendMessage', {
+      chat_id: chat.id,
+      text: t(lang, 'ask_too_long', { max: ASK_MAX_LENGTH }),
+      parse_mode: 'HTML'
+    }).catch(() => {});
+    return;
+  }
+
+  // Verrou atomique : une seule question acceptée par groupe toutes les 60 s.
+  const lock = await db.execute({
+    sql: `INSERT INTO ask_locks (chat_id, asked_at) VALUES (?, CURRENT_TIMESTAMP)
+          ON CONFLICT(chat_id) DO UPDATE SET asked_at = CURRENT_TIMESTAMP
+          WHERE ask_locks.asked_at <= datetime('now', '-${ASK_COOLDOWN_SECONDS} seconds')`,
+    args: [String(chat.id)]
+  });
+
+  if (Number(lock.rowsAffected) === 0) {
+    const remaining = await db.execute({
+      sql: `SELECT MIN(${ASK_COOLDOWN_SECONDS}, MAX(1,
+              ${ASK_COOLDOWN_SECONDS} -
+              CAST(strftime('%s','now') - strftime('%s', asked_at) AS INTEGER)
+            )) AS remaining
+            FROM ask_locks WHERE chat_id = ?`,
+      args: [String(chat.id)]
+    });
+    const seconds =
+      Number(remaining.rows[0]?.remaining) || ASK_COOLDOWN_SECONDS;
+    await tg(env, 'sendMessage', {
+      chat_id: chat.id,
+      text: t(lang, 'ask_cooldown', { seconds }),
+      parse_mode: 'HTML'
+    }).catch(() => {});
+    return;
+  }
+
+  // Message immédiat pour montrer que le bot est vivant.
+  await tg(env, 'sendMessage', {
+    chat_id: chat.id,
+    text: t(lang, 'ask_alive', { name: escapeHtml(displayName) }),
+    parse_mode: 'HTML',
+    reply_to_message_id: msg.message_id,
+    allow_sending_without_reply: true
+  }).catch(() => {});
+
+  try {
+    await dispatchWorkflow(env, {
+      mode: 'ask',
+      chat_id: String(chat.id),
+      user_id: senderId,
+      user_name: displayName,
+      question,
+      question_message_id: String(msg.message_id),
+      lang
+    });
+  } catch (err) {
+    console.error('dispatch ask:', err);
+    await db.execute({
+      sql: 'DELETE FROM ask_locks WHERE chat_id = ?',
+      args: [String(chat.id)]
+    }).catch(() => {});
+    await tg(env, 'sendMessage', {
+      chat_id: chat.id,
+      text: t(lang, 'ask_error'),
+      parse_mode: 'HTML'
+    }).catch(() => {});
+  }
 }
 
 async function handlePrivateMessage(msg, env, db) {
@@ -921,6 +1096,8 @@ async function handleUpdate(update, env) {
       await handleDepinfo(msg, env, db);
     } else if (/^\/stopdepinfo(@\w+)?$/.test(command)) {
       await handleStopDepinfo(msg, env, db);
+    } else if (/^\/askdepinfo(@\w+)?$/.test(command)) {
+      await handleAskDepinfo(msg, env, db);
     }
   }
 }
@@ -940,7 +1117,7 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname === '/setup') {
-      if (url.searchParams.get('secret') !== env.WEBHOOK_SECRET) {
+      if (!safeEqual(requestSecret(request, url), env.WEBHOOK_SECRET)) {
         return new Response('Forbidden', { status: 403 });
       }
       const webhookUrl = url.searchParams.get('url') || `${url.origin}/webhook`;
@@ -953,7 +1130,7 @@ export default {
     }
 
     if (url.pathname === '/commands') {
-      if (url.searchParams.get('secret') !== env.WEBHOOK_SECRET) {
+      if (!safeEqual(requestSecret(request, url), env.WEBHOOK_SECRET)) {
         return new Response('Forbidden', { status: 403 });
       }
       const results = {};
@@ -978,6 +1155,10 @@ export default {
           {
             command: 'stopdepinfo',
             description: t('fr', 'command_stopdepinfo_desc')
+          },
+          {
+            command: 'askdepinfo',
+            description: t('fr', 'command_ask_desc')
           }
         ]
       );
@@ -1002,6 +1183,10 @@ export default {
             {
               command: 'stopdepinfo',
               description: t(lang, 'command_stopdepinfo_desc')
+            },
+            {
+              command: 'askdepinfo',
+              description: t(lang, 'command_ask_desc')
             }
           ]
         );
@@ -1010,11 +1195,27 @@ export default {
     }
 
     if (url.pathname === '/dispatch') {
-      if (url.searchParams.get('secret') !== env.WEBHOOK_SECRET) {
+      if (!safeEqual(requestSecret(request, url), env.WEBHOOK_SECRET)) {
         return new Response('Forbidden', { status: 403 });
       }
-      const inputs = { mode: url.searchParams.get('mode') || 'scheduled' };
-      for (const key of ['action', 'request_id', 'user_id', 'chat_id', 'lang']) {
+      const mode = url.searchParams.get('mode') || 'scheduled';
+      if (!DISPATCH_MODES.includes(mode)) {
+        return Response.json(
+          { ok: false, error: `mode invalide: ${mode}` },
+          { status: 400 }
+        );
+      }
+      const inputs = { mode };
+      for (const key of [
+        'action',
+        'request_id',
+        'user_id',
+        'user_name',
+        'chat_id',
+        'lang',
+        'question',
+        'question_message_id'
+      ]) {
         const value = url.searchParams.get(key);
         if (value) inputs[key] = value;
       }
@@ -1031,7 +1232,12 @@ export default {
 
     if (url.pathname !== '/webhook') return new Response('DepInfo bot', { status: 200 });
     if (request.method !== 'POST') return new Response('Method not allowed', { status: 405 });
-    if (request.headers.get('x-telegram-bot-api-secret-token') !== env.WEBHOOK_SECRET) {
+    if (
+      !safeEqual(
+        request.headers.get('x-telegram-bot-api-secret-token'),
+        env.WEBHOOK_SECRET
+      )
+    ) {
       return new Response('Forbidden', { status: 403 });
     }
 

@@ -124,10 +124,39 @@ const DICT = {
     stopped_by_former_admin:
       '🚫 <b>Le bot a été arrêté par l\'ancien administrateur du groupe.</b>\n' +
       'Pour le réactiver, contacte l\'administrateur : @anisSarroub',
+    admin_duplicate_warning:
+      '⚠️ <b>Un autre utilisateur utilise déjà le bot pour la même année et le même groupe ({year} — Groupe {groupe}) :</b>\n' +
+      '{chats}\n\n' +
+      'Vérifie qu\'il s\'agit bien d\'un autre groupe avant d\'accepter.',
+    ask_usage:
+      '❓ <b>Utilisation :</b> <code>/askdepinfo ta question</code>\n' +
+      'Exemple : <code>/askdepinfo est-ce qu\'on a un TD de gestion de projet demain ?</code>',
+    ask_too_long:
+      '⚠️ Ta question est trop longue (maximum <b>{max}</b> caractères).',
+    ask_not_running: '🚫 Le bot n\'est pas en marche dans ce groupe.',
+    ask_cooldown:
+      '⏳ Une question vient d\'être posée dans ce groupe.\n' +
+      'Réessaie dans <b>{seconds}s</b>.',
+    ask_alive: '🤖 <b>{name}</b>, attends je vérifie dans les annonces…',
+    ask_almost_done: '🔎 J\'ai presque fini, encore quelques secondes…',
+    ask_answer: '🤖 <b>{name}</b>, voici ce que j\'ai trouvé :\n\n{answer}',
+    ask_no_answer:
+      '🤖 Je n\'ai trouvé aucune annonce récente qui répond à ta question.\n' +
+      'Vérifie les annonces sur le site ou demande à un administrateur.',
+    ask_refusal:
+      '🚫 Je réponds uniquement aux questions sur les études et les annonces du département ' +
+      '(cours, TD, TP, examens, contrôles, horaires, salles, groupes, documents).\n' +
+      'Je ne peux pas répondre à ce type de question.',
+    ask_developer:
+      '💬 Pour toute question sur le développement du bot, contacte le développeur : <b>@anisSarroub</b>.',
+    ask_error: '⚠️ Je n\'ai pas pu lancer la recherche. Réessaie dans un instant.',
+    ask_service_error:
+      '⚠️ Je n\'arrive pas à répondre pour le moment. Réessaie plus tard ou contacte <b>@anisSarroub</b>.',
     command_start_desc: 'Démarrer, statut ou demande d\'accès',
     command_config_desc: 'Changer la promotion et le groupe',
     command_depinfoski_desc: 'Démarrer / relancer le scan des annonces',
-    command_stopdepinfo_desc: 'Arrêter le bot dans ce groupe'
+    command_stopdepinfo_desc: 'Arrêter le bot dans ce groupe',
+    command_ask_desc: 'Poser une question sur les annonces'
   },
 
   en: {
@@ -252,10 +281,39 @@ const DICT = {
     stopped_by_former_admin:
       '🚫 <b>The bot was stopped by the group\'s former administrator.</b>\n' +
       'To reactivate it, contact the administrator: @anisSarroub',
+    admin_duplicate_warning:
+      '⚠️ <b>Another user already uses the bot for the same year and group ({year} — Group {groupe}):</b>\n' +
+      '{chats}\n\n' +
+      'Check that this is really a different group before approving.',
+    ask_usage:
+      '❓ <b>Usage:</b> <code>/askdepinfo your question</code>\n' +
+      'Example: <code>/askdepinfo is there a project management tutorial tomorrow?</code>',
+    ask_too_long:
+      '⚠️ Your question is too long (maximum <b>{max}</b> characters).',
+    ask_not_running: '🚫 The bot is not running in this group.',
+    ask_cooldown:
+      '⏳ A question was just asked in this group.\n' +
+      'Try again in <b>{seconds}s</b>.',
+    ask_alive: '🤖 <b>{name}</b>, wait a moment while I check the announcements…',
+    ask_almost_done: '🔎 I\'m almost done, just a few seconds…',
+    ask_answer: '🤖 <b>{name}</b>, here is what I found:\n\n{answer}',
+    ask_no_answer:
+      '🤖 I couldn\'t find a recent announcement that answers your question.\n' +
+      'Check the announcements on the website or ask an administrator.',
+    ask_refusal:
+      '🚫 I only answer questions about studies and department announcements ' +
+      '(courses, tutorials, labs, exams, tests, schedules, rooms, groups, documents).\n' +
+      'I cannot answer this type of question.',
+    ask_developer:
+      '💬 For any question about the bot\'s development, contact the developer: <b>@anisSarroub</b>.',
+    ask_error: '⚠️ I couldn\'t start the search. Please try again in a moment.',
+    ask_service_error:
+      '⚠️ I can\'t answer right now. Please try again later or contact <b>@anisSarroub</b>.',
     command_start_desc: 'Start, status or request access',
     command_config_desc: 'Change year and group',
     command_depinfoski_desc: 'Start / restart announcement scan',
-    command_stopdepinfo_desc: 'Stop the bot in this group'
+    command_stopdepinfo_desc: 'Stop the bot in this group',
+    command_ask_desc: 'Ask a question about announcements'
   },
 
   ar: {
@@ -380,10 +438,39 @@ const DICT = {
     stopped_by_former_admin:
       '🚫 <b>تم إيقاف البوت من طرف المسؤول السابق للمجموعة.</b>\n' +
       'لإعادة تشغيله، تواصل مع المسؤول: @anisSarroub',
+    admin_duplicate_warning:
+      '⚠️ <b>يستخدم مستخدم آخر البوت بالفعل لنفس السنة ونفس الفوج ({year} — الفوج {groupe}):</b>\n' +
+      '{chats}\n\n' +
+      'تأكد من أنها مجموعة مختلفة قبل الموافقة.',
+    ask_usage:
+      '❓ <b>الاستخدام:</b> <code>/askdepinfo سؤالك</code>\n' +
+      'مثال: <code>/askdepinfo هل لدينا حصة أعمال موجهة في تسيير المشاريع غدا؟</code>',
+    ask_too_long:
+      '⚠️ سؤالك طويل جدا (الحد الأقصى <b>{max}</b> حرفا).',
+    ask_not_running: '🚫 البوت لا يعمل في هذه المجموعة.',
+    ask_cooldown:
+      '⏳ تم طرح سؤال للتو في هذه المجموعة.\n' +
+      'أعد المحاولة بعد <b>{seconds} ثانية</b>.',
+    ask_alive: '🤖 <b>{name}</b>، انتظر قليلا سأتحقق من الإعلانات…',
+    ask_almost_done: '🔎 أوشكت على الانتهاء، بضع ثوان فقط…',
+    ask_answer: '🤖 <b>{name}</b>، هذا ما وجدته:\n\n{answer}',
+    ask_no_answer:
+      '🤖 لم أجد إعلانا حديثا يجيب على سؤالك.\n' +
+      'تحقق من الإعلانات على الموقع أو اسأل المسؤول.',
+    ask_refusal:
+      '🚫 أجيب فقط عن الأسئلة المتعلقة بالدراسة وإعلانات القسم ' +
+      '(الدروس، الأعمال الموجهة، الأعمال التطبيقية، الامتحانات، الاختبارات، التوقيت، القاعات، الأفواج، الوثائق).\n' +
+      'لا يمكنني الإجابة عن هذا النوع من الأسئلة.',
+    ask_developer:
+      '💬 لأي سؤال حول تطوير البوت، تواصل مع المطوّر: <b>@anisSarroub</b>.',
+    ask_error: '⚠️ لم أتمكن من بدء البحث. أعد المحاولة بعد قليل.',
+    ask_service_error:
+      '⚠️ لا أستطيع الإجابة حاليا. أعد المحاولة لاحقا أو تواصل مع <b>@anisSarroub</b>.',
     command_start_desc: 'التشغيل أو الحالة أو طلب الوصول',
     command_config_desc: 'تغيير السنة والفوج',
     command_depinfoski_desc: 'تشغيل / إعادة تشغيل فحص الإعلانات',
-    command_stopdepinfo_desc: 'إيقاف البوت في هذه المجموعة'
+    command_stopdepinfo_desc: 'إيقاف البوت في هذه المجموعة',
+    command_ask_desc: 'طرح سؤال حول الإعلانات'
   }
 };
 

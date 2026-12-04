@@ -1,7 +1,7 @@
 # Déploiement (Cloudflare Worker + Turso)
 
-Le Worker répond **instantanément** à Telegram (`/start`, choix de la promotion, numéro de groupe, boutons ✅/❌, `/depinfoski`).
-Le workflow GitHub ne garde que les jobs déclenchés par le Worker : notification à l'admin, message d'acceptation, scraping et envoi des annonces.
+Le Worker répond **instantanément** à Telegram (`/start`, choix de la promotion, numéro de groupe, boutons ✅/❌, `/depinfoski`, `/askdepinfo`).
+Le workflow GitHub ne garde que les jobs déclenchés par le Worker : notification à l'admin, message d'acceptation, scraping/envoi des annonces et réponse aux questions.
 
 ## 1. Base Turso
 
@@ -52,9 +52,19 @@ npx wrangler deploy
 Le `wrangler.toml` contient un **Cron Trigger Cloudflare** (`0 * * * *`) : le Worker déclenche lui-même le workflow `scheduled` une fois par heure, même si le cron GitHub Actions s'arrête. Le cron GitHub reste en secours (même cadence horaire). Un déclenchement manuel est aussi possible :
 
 ```bash
-curl "https://depinfo-skikda-bot.<TON-SOUS-DOMAINE>.workers.dev/dispatch?secret=TON_WEBHOOK_SECRET&mode=scheduled"
-curl "https://depinfo-skikda-bot.<TON-SOUS-DOMAINE>.workers.dev/dispatch?secret=TON_WEBHOOK_SECRET&mode=scrape&chat_id=-5588620665"
+# Le secret passe par un en-tête (recommandé), plus par l'URL.
+curl -H "Authorization: Bearer TON_WEBHOOK_SECRET" \
+  "https://depinfo-skikda-bot.<TON-SOUS-DOMAINE>.workers.dev/dispatch?mode=scheduled"
+
+curl -H "Authorization: Bearer TON_WEBHOOK_SECRET" \
+  "https://depinfo-skikda-bot.<TON-SOUS-DOMAINE>.workers.dev/dispatch?mode=scrape&chat_id=-5588620665"
+
+# Réponse à une question /askdepinfo (mode `ask`)
+curl -H "Authorization: Bearer TON_WEBHOOK_SECRET" \
+  "https://depinfo-skikda-bot.<TON-SOUS-DOMAINE>.workers.dev/dispatch?mode=ask&chat_id=-1005660560193&user_id=6429054089&user_name=Test&lang=fr&question=Y%20a-t-il%20un%20TD%20demain%20%3F"
 ```
+
+`x-webhook-secret: TON_WEBHOOK_SECRET` est aussi accepté. L'ancien paramètre `?secret=` reste toléré pour compatibilité mais **ne doit plus être utilisé** : il apparaît dans les logs et l'historique.
 
 ### Contrôle de l'admin propriétaire
 
@@ -68,15 +78,42 @@ Avant chaque envoi (scan horaire ou `/depinfoski`), le bot vérifie que l'utilis
 
 Nécessite le secret Worker `ADMIN_CHAT_ID` (déjà utilisé par le workflow GitHub).
 
+### `/askdepinfo` (questions des membres)
+
+`/askdepinfo <question>` est ouvert à **tous les membres** des groupes où le bot tourne (pas seulement aux admins).
+
+1. Le Worker vérifie que le groupe est actif, que le bot est admin et que le propriétaire approuvé est toujours admin du groupe.
+2. Il pose un **verrou atomique de 60 secondes par groupe** dans la table `ask_locks` : une seule question acceptée par minute et par groupe. Une question refusée (trop longue, hors sujet) ne consomme pas le verrou.
+3. Il envoie immédiatement un message « vivant » (`🤖 <nom>, attends je vérifie dans les annonces…`), puis déclenche le workflow en mode `ask`.
+4. Le workflow refait un scrape en direct + lit les dernières annonces en base, classe la question avec l'IA (`studies`, `developer`, `offtopic`) et répond en citant le message d'origine :
+   - `studies` : réponse **uniquement** à partir des annonces ; si l'info n'y est pas, le bot dit qu'il n'a rien trouvé ;
+   - `developer` : renvoie vers **@anisSarroub** ;
+   - `offtopic` : refus clair et poli.
+5. La réponse est nettoyée (HTML limité à `<b>`, `<i>`, `<code>`, liens supprimés) et la question est limitée à **500 caractères**.
+
+Le mode `ask` a sa **propre concurrence** (`depinfo-<chat_id>`) : les questions de groupes différents ne se bloquent pas et ne retardent pas le scan horaire.
+
+### Alerte doublon à l'admin
+
+Quand une demande d'accès (ou de changement de config) concerne une année + un groupe déjà utilisés par **un autre propriétaire**, le message envoyé au développeur ajoute une alerte listant ces groupes, leur propriétaire et leur état (en marche / arrêté). Cela permet de vérifier qu'il ne s'agit pas du même groupe avant d'accepter. Les groupes du demandeur lui-même et les autres groupes ne sont pas listés.
+
 ## 5. Brancher le webhook Telegram
 
 Remplace `TON_WEBHOOK_SECRET` par la même valeur que dans `wrangler secret put WEBHOOK_SECRET` :
 
 ```bash
-curl "https://depinfo-skikda-bot.<TON-SOUS-DOMAINE>.workers.dev/setup?secret=TON_WEBHOOK_SECRET"
+curl -H "Authorization: Bearer TON_WEBHOOK_SECRET" \
+  "https://depinfo-skikda-bot.<TON-SOUS-DOMAINE>.workers.dev/setup"
 ```
 
 La réponse JSON doit contenir `"ok":true` et l'URL `https://.../webhook`.
+
+Rafraîchis aussi le menu des commandes (ajoute `/askdepinfo` dans les groupes) :
+
+```bash
+curl -H "Authorization: Bearer TON_WEBHOOK_SECRET" \
+  "https://depinfo-skikda-bot.<TON-SOUS-DOMAINE>.workers.dev/commands"
+```
 
 ## 6. Test
 
@@ -86,8 +123,21 @@ Quand l'admin clique sur ✅, le workflow déclenche l'acceptation et le message
 `/config` (utilisateur accepté) permet de soumettre une nouvelle promotion/groupe. Le bot s'arrête partout jusqu'à acceptation du changement par l'admin.
 `/depinfoski` dans un groupe où le bot est admin lance le scraping immédiatement, puis le workflow rescane le site toutes les heures. Seuls les administrateurs du groupe peuvent l'utiliser ; si le bot est déjà en marche, il le signale. `/stopdepinfo` (admin du groupe uniquement) l'arrête dans ce groupe et affiche « DEP INFO SKI HORS SERVICE ». Pour que les annonces importantes soient épinglées, le bot doit aussi avoir le droit **« épingler des messages »** dans les droits d'administrateur du groupe.
 
+`/askdepinfo est-ce qu'on a un TD demain ?` peut être envoyé par n'importe quel membre : le bot répond « attends je vérifie », puis donne la réponse (ou un refus). Une deuxième question dans la même minute reçoit le temps d'attente restant.
+
 Tant qu'une demande est en attente ou refusée, ajouter le bot admin dans un groupe ne le démarre pas : `/depinfoski` refuse de lancer le scan jusqu'à acceptation.
 
 Les messages générés par le bot (hors texte des annonces) et les descriptions des commandes suivent la langue de l'interface Telegram de chaque utilisateur (`fr`, `en`, `ar`, sinon `fr`).
 
 > `depinfo.sqlite` n'est plus utilisé : l'état est maintenant dans Turso, partagé par le Worker et GitHub Actions.
+
+## 7. Sécurité
+
+- Le webhook Telegram est protégé par `x-telegram-bot-api-secret-token` (comparaison à temps constant).
+- `/setup`, `/commands` et `/dispatch` exigent le secret en en-tête (`Authorization: Bearer ...` ou `x-webhook-secret`). Le paramètre `?secret=` n'est conservé que pour compatibilité.
+- `/dispatch` n'accepte qu'une liste fermée de modes (`scheduled`, `admin_request`, `admin_decision`, `scrape`, `refresh`, `ask`).
+- Les boutons ✅/❌ et les boutons `adminchk:*` ne fonctionnent que pour `ADMIN_CHAT_ID` ; les commandes de groupe (`/depinfoski`, `/stopdepinfo`) vérifient les droits admin du groupe.
+- Toutes les requêtes SQL sont paramétrées et les textes injectés dans les messages HTML sont échappés.
+- `/askdepinfo` est limité à 500 caractères, verrouillé 60 s par groupe, et le prompt IA traite la question et les annonces comme des **données non fiables** (pas d'instructions exécutées, pas de liens).
+
+> **Rotation recommandée** : l'ancien `WEBHOOK_SECRET` a circulé dans des URLs de test. Génère-en un nouveau (`openssl rand -hex 16`), mets à jour le secret Worker (`npx wrangler secret put WEBHOOK_SECRET`), redéploie, puis relance `/setup` et `/commands` avec le nouveau secret. Les anciens liens `?secret=` cessent alors de fonctionner.

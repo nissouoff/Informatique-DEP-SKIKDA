@@ -70,3 +70,9 @@ CREATE TABLE IF NOT EXISTS deliveries (
   reminded INTEGER DEFAULT 0,
   PRIMARY KEY (announcement_id, chat_id)
 );
+
+-- Limite d'une question /askdepinfo par groupe (60 secondes).
+CREATE TABLE IF NOT EXISTS ask_locks (
+  chat_id TEXT PRIMARY KEY,
+  asked_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
