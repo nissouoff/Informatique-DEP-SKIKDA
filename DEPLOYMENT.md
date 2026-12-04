@@ -80,6 +80,18 @@ Avant chaque envoi (scan horaire ou `/depinfoski`), le bot vérifie que l'utilis
 
 `ADMIN_CHAT_ID` (secret Worker) sert uniquement de secours pour ce DM et d'autorisation pour les boutons d'acceptation/refus des demandes.
 
+### Résumé IA et variantes par groupe
+
+Chaque annonce est lue par l'IA, qui la **reformule en un résumé clair et fidèle** (elle n'est plus recopiée mot pour mot) dans sa langue d'origine. Le bot conserve les faits utiles (matière, type d'épreuve, date, heure, salle, consignes) et supprime les liens, l'auteur et les en-têtes.
+
+Quand une annonce cite plusieurs groupes (ex. une micro-interrogation avec `Groupe 1`, `Groupe 2`, `Groupe 3`, `Groupe 4`), le bot génère **un résumé différent par groupe** dans la table `announcement_variants` (clé `hash + section + groupe`) :
+
+- chaque groupe ne reçoit **que sa ligne** (sa date, son heure, sa salle) ;
+- un groupe non cité par l'annonce ne la reçoit pas ;
+- la date d'épinglage/rappel est celle du groupe concerné, pas celle d'un autre groupe.
+
+L'annonce de base reste stockée une fois dans `announcements` (contexte de `/askdepinfo`), et les résumés par groupe dans `announcement_variants`. Si l'IA est momentanément indisponible, un secours déterministe limite le texte au groupe ciblé (jamais le texte complet d'une annonce multi-groupes) et sera retenté au prochain `/depinfoski`.
+
 ### `/askdepinfo` (questions des membres)
 
 `/askdepinfo <question>` est ouvert à **tous les membres** des groupes où le bot tourne (pas seulement aux admins).

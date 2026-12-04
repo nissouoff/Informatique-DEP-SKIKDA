@@ -61,6 +61,29 @@ CREATE TABLE IF NOT EXISTS announcements (
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Résumé IA propre à un groupe : une annonce peut citer plusieurs groupes
+-- (G1, G2, G3, G4), chaque groupe ne doit recevoir que SA ligne, reformulée
+-- par l'IA. La clé est (hash de l'annonce, section, groupe).
+CREATE TABLE IF NOT EXISTS announcement_variants (
+  hash TEXT NOT NULL,
+  annee TEXT NOT NULL,
+  section TEXT NOT NULL DEFAULT '1',
+  groupe TEXT NOT NULL DEFAULT '4',
+  ai_message TEXT,
+  is_relevant INTEGER DEFAULT 0,
+  is_important INTEGER DEFAULT 0,
+  event_at TEXT,
+  priority_score INTEGER DEFAULT 50,
+  badge_urgence TEXT DEFAULT '📢 INFO',
+  source TEXT DEFAULT 'ai',
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (hash, section, groupe)
+);
+
+CREATE INDEX IF NOT EXISTS idx_variants_target
+  ON announcement_variants (annee, section, groupe);
+
 CREATE TABLE IF NOT EXISTS deliveries (
   announcement_id INTEGER NOT NULL,
   chat_id TEXT NOT NULL,

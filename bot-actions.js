@@ -228,13 +228,29 @@ function extractEventDates(text) {
 function extractGroups(text) {
   const normalized = normalizeText(text);
   const groups = new Set();
-  const groupPattern = /(?:groupe|group|فوج|الفوج|الفوجين)\s*([0-9\s,&etو|-]+)/gi;
+  const groupPattern =
+    /(?:groupes?|groups?|فوج|الفوج|الفوجين)\s*([0-9\s,&etو|àa\-–]+)/gi;
   let m;
   while ((m = groupPattern.exec(normalized))) {
     for (const n of m[1].match(/\d{1,2}/g) || []) groups.add(Number(n));
   }
   const shortPattern = /\bG\s*0?(\d{1,2})\b/gi;
   while ((m = shortPattern.exec(normalized))) groups.add(Number(m[1]));
+
+  // Plages : « G1 à G4 », « G1-G4 », « groupes 1 à 4 ».
+  const rangePatterns = [
+    /\bG\s*0?(\d{1,2})\s*(?:à|a|-|–|au)\s*(?:G\s*)?0?(\d{1,2})\b/gi,
+    /(?:groupes?|groups?)\s*0?(\d{1,2})\s*(?:à|a|-|–|au|et)\s*0?(\d{1,2})\b/gi
+  ];
+  for (const pattern of rangePatterns) {
+    while ((m = pattern.exec(normalized))) {
+      const start = Number(m[1]);
+      const end = Number(m[2]);
+      if (end >= start && end - start <= 20) {
+        for (let n = start; n <= end; n += 1) groups.add(n);
+      }
+    }
+  }
   return groups;
 }
 
@@ -412,9 +428,46 @@ async function scrapeByYear(annee, timeout = 45000) {
   return items;
 }
 
-// Date/heure de l'événement (utile pour épingler, rappeler et désépingler).
-function extractEventDateTime(item) {
-  const text = `${item.title || ''}\n${item.body || ''}`;
+// Découpe une annonce en segments : une ligne par groupe, pour pouvoir ne
+// garder que les informations du groupe ciblé (ex. « G4 ... ; G1 ... »).
+function splitAnnouncementSegments(text) {
+  const prepared = String(text || '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/(?=(?:groupe|group|فوج|الفوج|\bG)\s*0?\d{1,2}\b)/gi, '\n');
+  return prepared
+    .split(/\n|;/)
+    .map((segment) => segment.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+}
+
+function segmentMentionsGroup(segment, groupe) {
+  const target = Number(groupe);
+  if (!target) return false;
+  const normalized = normalizeText(segment);
+  return [
+    new RegExp(`(?:groupe|group|فوج|الفوج)\\s*0?${target}\\b`, 'i'),
+    new RegExp(`\\bG\\s*0?${target}\\b`, 'i')
+  ].some((re) => re.test(normalized));
+}
+
+// Texte d'une annonce limité au groupe ciblé : on garde les segments communs
+// (titre, consigne générale) + uniquement les segments qui citent ce groupe.
+// Sert de secours déterministe quand l'IA échoue, et d'entrée pour l'IA.
+function scopedAnnouncementText(item, cfg) {
+  const full = `${item.title || ''}\n${item.body || ''}`.trim();
+  const segments = splitAnnouncementSegments(full);
+  const targetSegments = segments.filter((segment) =>
+    segmentMentionsGroup(segment, cfg.groupe)
+  );
+  if (!targetSegments.length) return full;
+  const commonSegments = segments.filter(
+    (segment) => extractGroups(segment).size === 0
+  );
+  return [...commonSegments, ...targetSegments].join('\n');
+}
+
+// Date/heure de l'événement à partir d'un texte donné.
+function eventDateTimeFromText(text) {
   const { dates } = extractEventDates(text);
   const today = startOfToday();
   const upcoming = dates.filter((d) => d >= today).sort((a, b) => a - b);
@@ -444,6 +497,29 @@ function extractEventDateTime(item) {
   );
   return event.toISOString();
 }
+
+// Date/heure de l'événement pour le groupe ciblé (pas celle d'un autre groupe
+// cité dans la même annonce).
+function extractEventDateTime(item) {
+  return eventDateTimeFromText(`${item.title || ''}\n${item.body || ''}`);
+}
+
+function extractGroupEventDateTime(item, cfg) {
+  const full = `${item.title || ''}\n${item.body || ''}`;
+  // Priorité à la ligne du groupe ciblé : c'est elle qui porte SA date/heure.
+  const targetSegments = splitAnnouncementSegments(full).filter((segment) =>
+    segmentMentionsGroup(segment, cfg.groupe)
+  );
+  if (targetSegments.length) {
+    const fromGroup = eventDateTimeFromText(targetSegments.join('\n'));
+    if (fromGroup) return fromGroup;
+  }
+  return (
+    eventDateTimeFromText(scopedAnnouncementText(item, cfg)) ||
+    eventDateTimeFromText(full)
+  );
+}
+
 
 // Normalise la date d'événement : l'IA renvoie souvent une heure locale
 // algérienne sans fuseau (ex. 2026-12-02T08:00). On la convertit en UTC pour
@@ -484,6 +560,17 @@ function escapeHtml(value) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
+}
+
+// Convertit un résumé HTML Telegram en texte lisible (contexte /askdepinfo).
+function plainText(value) {
+  return String(value || '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .trim();
 }
 
 // On retire les liens « Voir l'annonce / Plus d'infos » que l'IA ajoute par
@@ -744,43 +831,93 @@ function extractJsonArray(rawText) {
   return JSON.parse(cleaned.slice(start, end + 1));
 }
 
-async function analyzeWithAI(newAds, cfg) {
-  const todayStr = new Date().toLocaleDateString('fr-FR', {
-    weekday: 'long',
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric'
-  });
+const AI_BATCH_SIZE = 8;
 
-  const prompt = `
+function summarizePriority(eventAt) {
+  const normalized = normalizeEventAt(eventAt);
+  if (!normalized) return 55;
+  const diff = new Date(normalized).getTime() - Date.now();
+  if (!Number.isFinite(diff) || diff <= 0) return 40;
+  if (diff <= 48 * 60 * 60 * 1000) return 95;
+  if (diff <= 7 * 24 * 60 * 60 * 1000) return 80;
+  return 60;
+}
+
+function badgeForPriority(score, important) {
+  if (important && Number(score) >= 90) return '🚨 URGENT';
+  if (important) return '⚠️ IMPORTANT';
+  return '📢 INFO';
+}
+
+// Secours déterministe si l'IA ne répond pas : on n'envoie jamais le texte
+// complet d'une annonce multi-groupes, seulement la partie du groupe ciblé.
+function buildFallbackVariant(item, cfg) {
+  const scopedText = scopedAnnouncementText(item, cfg);
+  const scopedItem = { ...item, body: scopedText };
+  const eventAt = extractGroupEventDateTime(item, cfg);
+  const expired =
+    eventAt && new Date(eventAt).getTime() <= Date.now() ? true : false;
+  const relevant = !expired && isAnnouncementRelevant(item, cfg);
+  const important =
+    relevant && isImportantAnnouncement(scopedItem, { is_important: false });
+  const priority = relevant ? summarizePriority(eventAt) : 0;
+  return {
+    is_relevant: relevant ? 1 : 0,
+    is_important: important ? 1 : 0,
+    event_at: eventAt,
+    priority_score: priority,
+    badge_urgence: badgeForPriority(priority, important),
+    ai_message: relevant ? cleanAiMessage(escapeHtml(scopedText)) : '',
+    source: 'fallback'
+  };
+}
+
+function buildSummaryPrompt(batch, cfg, todayStr) {
+  const targetGroup = cfg.groupe || '4';
+  const targetSection = cfg.section || '1';
+  const payload = batch.map((item) => ({
+    hash: item.hash,
+    titre: item.title,
+    auteur: item.author,
+    publie_le: item.publishedDate || item.published_date,
+    contenu_pour_le_groupe: scopedAnnouncementText(item, cfg)
+  }));
+
+  return `
 Tu es le bot officiel du Département d'Informatique de Skikda.
 Date d'aujourd'hui : ${todayStr}.
-Cible : Année = ${cfg.annee}, Section = ${cfg.section || '1'}, Groupe = ${cfg.groupe || '4'}.
+Destinataire : Année = ${cfg.annee}, Section = ${targetSection}, Groupe = ${targetGroup}.
 
-Auteur des annonces : ${cfg.author || 'voir champ author de chaque annonce'}.
+Annonces à traiter :
+${JSON.stringify(payload, null, 2)}
 
-Nouvelles annonces non encore vues :
-${JSON.stringify(newAds, null, 2)}
+Pour CHAQUE annonce, tu dois produire une fiche claire destinée UNIQUEMENT aux étudiants du groupe ${targetGroup}.
 
-Consignes STRICTES :
-1. Lis chaque annonce et cherche la date de l'événement (pas la date de publication). "is_relevant" = false si TOUTES les dates trouvées sont antérieures à aujourd'hui (${todayStr}), ou si l'annonce ne concerne que d'autres groupes que ${cfg.groupe || '4'} ou d'autres sections que ${cfg.section || '1'}. Sinon true.
-2. "priority_score" : 90-100 si demain/48h, 70-89 cette semaine, 40-69 sinon.
-3. "ai_message" : UNIQUEMENT le corps du message. Reprends le texte de l'annonce presque MOT POUR MOT (ne résume pas, ne reformule pas, ne traduis pas) : tu peux seulement ajouter un ou deux emojis par ligne et mettre en gras les horaires et les dates (<b>...</b>). Conserve TOUTES ses informations (groupes, salles, heures, consignes). N'ajoute AUCUN en-tête (pas de « 📢 إعلان », « 📢 Annonce »...), AUCUNE ligne d'auteur et AUCUN lien vers le site : le bot ajoute lui-même le badge, le titre et l'auteur.
-   - N'invente aucune date ni heure : si l'annonce n'en contient pas, n'en mets pas.
-   - N'écris jamais d'horodatage ISO (ex. 2026-12-04T09:00). Écris les dates en clair, comme « jeudi 04/12/2026 à 09h00 ».
-   - Utilise de VRAIES lignes (pas les caractères backslash-n) et uniquement les balises HTML Telegram (<b>, <i>, <code>).
+RÈGLES DE CONTENU :
+1. Le contenu fourni est déjà limité au groupe ${targetGroup}. Vérifie quand même qu'il concerne bien ce groupe et la section ${targetSection} ; sinon "is_relevant" = false.
+2. "ai_message" est un RÉSUMÉ CLAIR et FIDÈLE, pas une copie mot pour mot. Reformule en 1 à 4 phrases ou puces courtes, dans la langue d'origine de l'annonce (français, arabe ou anglais) : NE TRADUIS PAS.
+3. Garde tous les faits utiles : matière, type d'épreuve ou d'activité, date, heure, salle, consignes, documents à apporter, date limite.
+4. Ne mentionne QUE le groupe ${targetGroup}. Si l'annonce cite plusieurs groupes, ne garde que la date, l'heure et la salle de ${targetGroup} ; n'écris aucun autre numéro de groupe, aucune autre salle, aucune autre heure.
+5. N'invente RIEN : pas de date, pas d'heure, pas de salle, pas de consigne absente du texte. Si une information manque, ne l'ajoute pas.
+6. Supprime les en-têtes génériques (« 📢 Annonce », « 📢 إعلان »...), le nom de l'auteur, les liens, « Voir l'annonce », les URL et les horodatages ISO.
+7. Utilise de VRAIES lignes (pas les caractères backslash-n) et uniquement les balises Telegram <b>, <i>, <code>. Pas de Markdown.
+8. "event_at" : date et heure de l'événement DU GROUPE ${targetGroup}, au format "AAAA-MM-JJTHH:mm" (heure locale algérienne, sans fuseau). Mets null s'il n'y a pas de date.
+9. "is_important" : true pour une interrogation, un examen, un contrôle, un ajout d'heure ou de séance, une absence de professeur, un changement de salle, un report ou une annulation. false pour une information calme.
+10. "priority_score" : 90-100 si l'événement est dans les 48h, 70-89 cette semaine, 40-69 sinon, 0 si non pertinent.
+11. "badge_urgence" : "🚨 URGENT" si score >= 90 et important, "⚠️ IMPORTANT" si important, sinon "📢 INFO".
 
-4. "is_important" : true pour une interrogation, un examen, un contrôle, un ajout d'heure ou de séance, une absence de professeur, un changement de salle, un report ou une annulation. false pour une information calme (cours, document, rappel général).
-5. "event_at" : date et heure de l'événement au format ISO local "AAAA-MM-JJTHH:mm", déduites du texte de l'annonce (pas la date de publication).
+Si l'annonce n'apporte aucune information exploitable pour le groupe ${targetGroup}, mets "is_relevant" = false et "ai_message" = "".
 
-Réponds UNIQUEMENT avec un tableau JSON contenant EXACTEMENT une entrée par annonce reçue, avec son "hash" :
-[{"hash":"...","is_relevant":true,"is_important":true,"event_at":"2026-11-29T14:00","priority_score":95,"badge_urgence":"🚨 URGENT","ai_message":"..."}]
+Réponds UNIQUEMENT avec un tableau JSON, avec EXACTEMENT une entrée par annonce reçue et son "hash" :
+[{"hash":"...","is_relevant":true,"is_important":true,"event_at":"2026-12-06T14:00","priority_score":95,"badge_urgence":"🚨 URGENT","ai_message":"..."}]
 `;
+}
 
+async function analyzeBatchWithAI(batch, cfg, todayStr) {
   const stream = await openrouter.chat.send({
     chatRequest: {
       model: 'nvidia/nemotron-3.5-lightning:free',
-      messages: [{ role: 'user', content: prompt }],
+      messages: [{ role: 'user', content: buildSummaryPrompt(batch, cfg, todayStr) }],
       stream: true
     }
   });
@@ -791,6 +928,241 @@ Réponds UNIQUEMENT avec un tableau JSON contenant EXACTEMENT une entrée par an
     if (delta) raw += delta;
   }
   return extractJsonArray(raw);
+}
+
+async function analyzeWithAI(newAds, cfg) {
+  const todayStr = new Date().toLocaleDateString('fr-FR', {
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric'
+  });
+
+  const results = [];
+  for (let start = 0; start < newAds.length; start += AI_BATCH_SIZE) {
+    const batch = newAds.slice(start, start + AI_BATCH_SIZE);
+    let parsed = null;
+    for (let attempt = 1; attempt <= 2 && !parsed; attempt += 1) {
+      try {
+        parsed = await analyzeBatchWithAI(batch, cfg, todayStr);
+      } catch (err) {
+        console.warn(
+          `IA annonces ${cfg.annee}/G${cfg.groupe}/S${cfg.section || '1'} ` +
+            `(lot ${start / AI_BATCH_SIZE + 1}, essai ${attempt}) : ` +
+            `${err?.message || err}`
+        );
+        if (attempt === 1) await sleep(1500);
+      }
+    }
+    if (Array.isArray(parsed)) results.push(...parsed);
+  }
+  return results;
+}
+
+
+function normalizeBaseItem(item) {
+  return {
+    hash: item.hash,
+    annee: item.annee,
+    author: item.author,
+    publishedDate: item.publishedDate || item.published_date || '',
+    title: item.title || '',
+    body: item.body || '',
+    downloadUrl: item.downloadUrl || item.download_url || null
+  };
+}
+
+// L'annonce de base reste stockée une seule fois par année (elle sert au
+// contexte de /askdepinfo et de secours). La version envoyée à chaque groupe
+// est stockée à part dans announcement_variants.
+async function upsertBaseAnnouncement(item) {
+  await db.execute({
+    sql: `
+      INSERT INTO announcements
+        (hash, annee, author, published_date, title, body, download_url)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(hash) DO UPDATE SET
+        author = excluded.author,
+        published_date = excluded.published_date,
+        title = excluded.title,
+        body = excluded.body,
+        download_url = COALESCE(announcements.download_url, excluded.download_url)
+    `,
+    args: [
+      item.hash,
+      String(item.annee),
+      item.author,
+      item.publishedDate,
+      item.title,
+      item.body,
+      item.downloadUrl || null
+    ]
+  });
+}
+
+async function saveVariant(item, cfg, variant) {
+  await db.execute({
+    sql: `
+      INSERT INTO announcement_variants
+        (hash, annee, section, groupe, ai_message, is_relevant, is_important,
+         event_at, priority_score, badge_urgence, source, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(hash, section, groupe) DO UPDATE SET
+        ai_message = excluded.ai_message,
+        is_relevant = excluded.is_relevant,
+        is_important = excluded.is_important,
+        event_at = excluded.event_at,
+        priority_score = excluded.priority_score,
+        badge_urgence = excluded.badge_urgence,
+        source = excluded.source,
+        updated_at = CURRENT_TIMESTAMP
+    `,
+    args: [
+      item.hash,
+      String(cfg.annee),
+      String(cfg.section || '1'),
+      String(cfg.groupe || '4'),
+      variant.ai_message || '',
+      Number(variant.is_relevant) ? 1 : 0,
+      Number(variant.is_important) ? 1 : 0,
+      variant.event_at || null,
+      Number(variant.priority_score) || 0,
+      variant.badge_urgence || '📢 INFO',
+      variant.source || 'ai'
+    ]
+  });
+}
+
+function isEventPassed(value) {
+  const normalized = normalizeEventAt(value);
+  if (!normalized) return false;
+  return new Date(normalized).getTime() <= Date.now();
+}
+
+function buildVariantFromAI(item, cfg, ai) {
+  const scopedText = scopedAnnouncementText(item, cfg);
+  const scopedItem = { ...item, body: scopedText };
+  const deterministicEvent = extractGroupEventDateTime(item, cfg);
+  let isRelevant = ai?.is_relevant !== false;
+  const eventAt = deterministicEvent || normalizeEventAt(ai?.event_at);
+  if (eventAt && new Date(eventAt).getTime() <= Date.now()) isRelevant = false;
+
+  const hadAiSummary = Boolean(cleanAiMessage(ai?.ai_message || ''));
+  let aiMessage = cleanAiMessage(ai?.ai_message || '');
+  if (isRelevant && !aiMessage) {
+    aiMessage = cleanAiMessage(escapeHtml(scopedText));
+  }
+
+  const important =
+    isRelevant &&
+    (ai?.is_important === true ||
+      Number(ai?.priority_score) >= 90 ||
+      isImportantAnnouncement(scopedItem, ai || {}));
+  const priority = isRelevant
+    ? Number(ai?.priority_score) || summarizePriority(eventAt)
+    : 0;
+
+  return {
+    is_relevant: isRelevant ? 1 : 0,
+    is_important: important ? 1 : 0,
+    event_at: isRelevant ? eventAt : null,
+    priority_score: priority,
+    badge_urgence:
+      isRelevant && ai?.badge_urgence
+        ? ai.badge_urgence
+        : badgeForPriority(priority, important),
+    ai_message: isRelevant ? aiMessage : '',
+    source: ai && (hadAiSummary || !isRelevant) ? 'ai' : 'fallback'
+  };
+}
+
+// Génère uniquement les variantes manquantes pour un couple (section, groupe).
+// Une annonce qui cite G1–G4 produit donc 4 résumés différents, et le groupe 4
+// ne reçoit que la ligne du groupe 4.
+async function ensureVariantsForConfig(cfg, baseItems) {
+  const existing = await db.execute({
+    sql: `SELECT hash, source FROM announcement_variants
+          WHERE annee = ? AND section = ? AND groupe = ?`,
+    args: [
+      String(cfg.annee),
+      String(cfg.section || '1'),
+      String(cfg.groupe || '4')
+    ]
+  });
+  const known = new Map(existing.rows.map((row) => [row.hash, row.source]));
+
+  const candidates = baseItems.filter((item) =>
+    isAnnouncementRelevant(item, cfg)
+  );
+  // Une variante de secours (IA indisponible) est retentée lors d'un scan
+  // manuel /depinfoski, sans refaire tourner l'IA à chaque scan horaire.
+  const missing = candidates.filter((item) => {
+    if (!known.has(item.hash)) return true;
+    return known.get(item.hash) === 'fallback' && MODE === 'scrape';
+  });
+
+  console.log(
+    `${cfg.annee} / G${cfg.groupe || '4'} / S${cfg.section || '1'} : ` +
+      `${candidates.length} annonce(s) concernée(s), ` +
+      `${missing.length} résumé(s) IA à générer.`
+  );
+
+  if (candidates.length === 0) {
+    const byReason = new Map();
+    const details = [];
+    for (const item of baseItems) {
+      const { reason } = relevanceCheck(item, cfg);
+      const category = reason.replace(/\s*\(.*\)\s*$/, '');
+      byReason.set(category, (byReason.get(category) || 0) + 1);
+      const title = String(item.title || item.hash || '')
+        .replace(/\s+/g, ' ')
+        .slice(0, 80);
+      details.push(
+        `  rejetée [${cfg.annee}/G${cfg.groupe || '4'}/S${cfg.section || '1'}] ` +
+          `(pub ${item.publishedDate || '?'}) "${title}" -> ${reason}`
+      );
+    }
+    // Détail complet seulement pour un scan manuel (/depinfoski).
+    if (MODE === 'scrape') details.forEach((line) => console.log(line));
+    console.log(
+      `  résumé rejets : ` +
+        [...byReason].map(([k, v]) => `${k}=${v}`).join(', ')
+    );
+  }
+
+  if (!missing.length) return;
+
+  const aiResults = await analyzeWithAI(missing, cfg);
+  const aiMap = new Map(
+    aiResults.filter((row) => row?.hash).map((row) => [row.hash, row])
+  );
+
+  for (const item of missing) {
+    let variant;
+    if (aiMap.has(item.hash)) {
+      variant = buildVariantFromAI(item, cfg, aiMap.get(item.hash));
+    } else {
+      variant = buildFallbackVariant(item, cfg);
+      console.warn(
+        `IA sans réponse pour "${String(item.title || item.hash).slice(0, 70)}" ` +
+          `(${cfg.annee}/G${cfg.groupe}) : résumé de secours limité au groupe.`
+      );
+    }
+    await saveVariant(item, cfg, variant);
+  }
+}
+
+// Fusionne la variante du groupe ciblé avec l'annonce de base.
+function applyVariant(row) {
+  return {
+    ...row,
+    ai_message: row.variant_ai_message || row.ai_message,
+    is_important: Number(row.variant_is_important ?? row.is_important) || 0,
+    event_at: row.variant_event_at || row.event_at,
+    priority_score:
+      Number(row.variant_priority_score ?? row.priority_score) || 50,
+    badge_urgence: row.variant_badge_urgence || row.badge_urgence
+  };
 }
 
 async function syncAndSendForTargets(targetList) {
@@ -804,132 +1176,86 @@ async function syncAndSendForTargets(targetList) {
   if (targetList.length === 0) return null;
 
   let totalSent = 0;
-  const uniqueConfigs = new Map();
-  for (const item of targetList) {
-    const key = `${item.annee}|${item.section || '1'}|${item.groupe || '4'}`;
-    if (!uniqueConfigs.has(key)) uniqueConfigs.set(key, item);
+
+  // 1) Un seul scrape par année, puis stockage de l'annonce de base.
+  const byAnnee = new Map();
+  for (const target of targetList) {
+    const key = String(target.annee);
+    if (!byAnnee.has(key)) byAnnee.set(key, []);
+    byAnnee.get(key).push(target);
   }
 
-  for (const cfg of uniqueConfigs.values()) {
-    const scraped = await scrapeByYear(cfg.annee);
+  for (const [annee, targetsOfYear] of byAnnee) {
+    const scraped = (await scrapeByYear(annee)).map(normalizeBaseItem);
 
-    // Une annonce est stockée une fois par année, mais sa pertinence dépend
-    // aussi du groupe : une annonce « licence2 » qui cite le groupe 4 est
-    // d'abord jugée non pertinente pour le groupe 5. On réévalue donc les
-    // annonces déjà stockées comme non pertinentes afin qu'un autre groupe de
-    // la même année puisse les recevoir.
-    const existing = await db.execute({
-      sql: 'SELECT hash, is_relevant FROM announcements WHERE annee = ?',
-      args: [String(cfg.annee)]
+    const stored = await db.execute({
+      sql: 'SELECT * FROM announcements WHERE annee = ?',
+      args: [String(annee)]
     });
-    const known = new Map(
-      existing.rows.map((row) => [row.hash, Number(row.is_relevant) === 1])
+    const baseByHash = new Map(
+      stored.rows.map((row) => [row.hash, normalizeBaseItem(row)])
     );
-    // Nouvelles annonces + annonces déjà vues mais jamais pertinentes.
-    const toProcess = scraped.filter((item) => known.get(item.hash) !== true);
+    for (const item of scraped) {
+      baseByHash.set(item.hash, item);
+      await upsertBaseAnnouncement(item);
+    }
+    const baseItems = [...baseByHash.values()];
 
-    if (toProcess.length === 0) continue;
-
-    // 1er filtre déterministe : on ne présente à l'IA que les annonces
-    // dont la date n'est pas passée et qui visent la bonne classe.
-    const candidates = toProcess.filter((item) => isAnnouncementRelevant(item, cfg));
-    console.log(
-      `${cfg.annee} / Groupe ${cfg.groupe} : ${scraped.length} annonces, ` +
-        `${candidates.length} après filtre date/groupe.`
-    );
-    if (candidates.length === 0) {
-      // Diagnostic compact (sans corps complet) : pourquoi ces annonces sont
-      // rejetées ? Utile quand un scan semble « ne rien faire ».
-      const byReason = new Map();
-      const details = [];
-      for (const item of toProcess) {
-        const { reason } = relevanceCheck(item, cfg);
-        const category = reason.replace(/\s*\(.*\)\s*$/, '');
-        byReason.set(category, (byReason.get(category) || 0) + 1);
-        const title = String(item.title || item.hash || '')
-          .replace(/\s+/g, ' ')
-          .slice(0, 80);
-        const published = item.publishedDate || item.published_date || '?';
-        details.push(
-          `  rejetée [${cfg.annee}/G${cfg.groupe}/S${cfg.section || '1'}] ` +
-            `(pub ${published}) "${title}" -> ${reason}`
-        );
+    // 2) Un résumé IA par couple (section, groupe) : chaque groupe ne reçoit
+    //    que ses propres informations.
+    const configs = new Map();
+    for (const target of targetsOfYear) {
+      const key = `${target.section || '1'}|${target.groupe || '4'}`;
+      if (!configs.has(key)) {
+        configs.set(key, {
+          annee,
+          section: String(target.section || '1'),
+          groupe: String(target.groupe || '4')
+        });
       }
-      // Détail complet seulement pour un scan manuel (/depinfoski) : les
-      // scans horaires n'ont pas besoin de ce bruit.
-      if (MODE === 'scrape') details.forEach((line) => console.log(line));
-      console.log(
-        `  résumé rejets : ` +
-          [...byReason].map(([k, v]) => `${k}=${v}`).join(', ')
-      );
     }
-
-    let aiResults = [];
-    if (candidates.length) {
-      aiResults = await analyzeWithAI(candidates, cfg);
-    }
-    const aiMap = new Map(aiResults.filter((r) => r?.hash).map((r) => [r.hash, r]));
-    const candidateHashes = new Set(candidates.map((item) => item.hash));
-
-    for (const item of toProcess) {
-      const ai = aiMap.get(item.hash) || {};
-      const relevant = candidateHashes.has(item.hash) && ai.is_relevant !== false;
-      await db.execute({
-        sql: `
-          INSERT INTO announcements
-            (hash, annee, author, published_date, title, body, priority_score, badge_urgence, ai_message,
-             is_relevant, is_important, event_at, download_url)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(hash) DO UPDATE SET
-            -- La pertinence ne fait que progresser : un groupe concerné ne doit
-            -- jamais être bloqué par l'évaluation d'un autre groupe.
-            is_relevant = MAX(announcements.is_relevant, excluded.is_relevant),
-            is_important = MAX(announcements.is_important, excluded.is_important),
-            priority_score = MAX(announcements.priority_score, excluded.priority_score),
-            ai_message = CASE
-              WHEN excluded.is_relevant = 1 AND announcements.is_relevant = 0
-              THEN excluded.ai_message
-              ELSE announcements.ai_message
-            END,
-            event_at = COALESCE(announcements.event_at, excluded.event_at),
-            download_url = COALESCE(announcements.download_url, excluded.download_url)
-        `,
-        args: [
-          item.hash,
-          item.annee,
-          item.author,
-          item.publishedDate,
-          item.title,
-          item.body,
-          Number(ai.priority_score) || 50,
-          ai.badge_urgence || '📢 INFO',
-          cleanAiMessage(ai.ai_message || escapeHtml(item.body)),
-          relevant ? 1 : 0,
-          relevant && isImportantAnnouncement(item, ai) ? 1 : 0,
-          relevant ? normalizeEventAt(extractEventDateTime(item) || ai.event_at) : null,
-          item.downloadUrl || null
-        ]
-      });
+    for (const cfg of configs.values()) {
+      await ensureVariantsForConfig(cfg, baseItems);
     }
   }
 
+  // 3) Envoi : le texte de chaque groupe vient de SA variante.
   for (const target of targetList) {
     const pending = await db.execute({
       sql: `
-        SELECT a.* FROM announcements a
-        WHERE a.annee = ? AND a.is_relevant = 1
+        SELECT a.*,
+               v.ai_message AS variant_ai_message,
+               v.is_relevant AS variant_is_relevant,
+               v.is_important AS variant_is_important,
+               v.event_at AS variant_event_at,
+               v.priority_score AS variant_priority_score,
+               v.badge_urgence AS variant_badge_urgence
+        FROM announcements a
+        JOIN announcement_variants v
+          ON v.hash = a.hash AND v.section = ? AND v.groupe = ?
+        WHERE a.annee = ? AND v.is_relevant = 1
           AND NOT EXISTS (
             SELECT 1 FROM deliveries d
             WHERE d.announcement_id = a.id AND d.chat_id = ?
           )
-        ORDER BY a.priority_score DESC, a.id DESC
+        ORDER BY v.priority_score DESC, a.id DESC
       `,
-      args: [String(target.annee), String(target.chat_id)]
+      args: [
+        String(target.section || '1'),
+        String(target.groupe || '4'),
+        String(target.annee),
+        String(target.chat_id)
+      ]
     });
 
-    // Re-vérification à l'envoi : une annonce stockée comme pertinente peut
-    // avoir une date désormais dépassée ou viser un autre groupe.
-    const due = pending.rows.filter((ad) => isAnnouncementRelevant(ad, target));
+    // Re-vérification à l'envoi : une variante peut avoir une date désormais
+    // dépassée (celle du groupe ciblé, pas celle d'un autre groupe).
+    const due = pending.rows
+      .map(applyVariant)
+      .filter(
+        (ad) =>
+          isAnnouncementRelevant(ad, target) && !isEventPassed(ad.event_at)
+      );
     console.log(
       `${target.annee} / G${target.groupe} (${target.title || target.chat_id}) : ` +
         `${pending.rows.length} en attente, ${due.length} à envoyer.`
@@ -1006,18 +1332,20 @@ async function syncAndSendForTargets(targetList) {
   await managePinnedMessages();
   return totalSent;
 }
-
 // Épingle : on retire les messages importants une fois l'événement passé,
 // et on envoie un rappel 20h avant l'événement (une seule fois).
 async function managePinnedMessages() {
   const { rows } = await db.execute(`
     SELECT d.chat_id, d.message_id, d.pinned, d.reminded,
-           a.id AS announcement_id, a.title, a.event_at,
+           a.id AS announcement_id, a.title,
+           COALESCE(v.event_at, a.event_at) AS event_at,
            tg.lang AS chat_lang
     FROM deliveries d
     JOIN announcements a ON a.id = d.announcement_id
     JOIN targets tg ON tg.chat_id = d.chat_id
     JOIN users u ON u.user_id = tg.owner_user_id
+    LEFT JOIN announcement_variants v
+      ON v.hash = a.hash AND v.section = tg.section AND v.groupe = tg.groupe
     WHERE d.pinned = 1 AND tg.active = 1 AND tg.bot_admin = 1
       AND u.status = 'approved'
   `);
@@ -1277,15 +1605,28 @@ async function answerQuestionInner() {
   let stored = [];
   try {
     const rows = await db.execute({
-      sql: `SELECT title, body, author, published_date, event_at, download_url
-            FROM announcements
-            WHERE annee = ? AND is_relevant = 1
-            ORDER BY id DESC LIMIT 40`,
-      args: [String(target.annee)]
+      sql: `SELECT a.title, a.body, a.author, a.published_date,
+                   COALESCE(v.event_at, a.event_at) AS event_at,
+                   a.download_url, v.ai_message AS variant_message
+            FROM announcements a
+            LEFT JOIN announcement_variants v
+              ON v.hash = a.hash AND v.section = ? AND v.groupe = ?
+            WHERE a.annee = ?
+              AND (v.is_relevant = 1 OR (v.hash IS NULL AND a.is_relevant = 1))
+            ORDER BY a.id DESC LIMIT 40`,
+      args: [
+        String(target.section || '1'),
+        String(target.groupe || '4'),
+        String(target.annee)
+      ]
     });
     stored = rows.rows.map((row) => ({
       title: row.title,
-      body: row.body,
+      // On donne à l'IA le résumé limité au groupe quand il existe : la
+      // réponse ne doit pas citer les autres groupes de l'annonce.
+      body: row.variant_message
+        ? plainText(row.variant_message)
+        : row.body,
       author: row.author,
       publishedDate: row.published_date,
       eventAt: row.event_at,
@@ -1716,27 +2057,60 @@ async function scheduledRun() {
 // bouton de téléchargement) sans renvoyer d'annonce en double.
 async function refreshDeliveredMessages() {
   const { rows } = await db.execute(`
-    SELECT d.chat_id, d.message_id, a.id AS announcement_id,
-           a.title, a.ai_message, a.author, a.priority_score, a.is_important,
-           a.download_url, tg.lang AS chat_lang
+    SELECT d.chat_id, d.message_id, a.id AS announcement_id, a.hash,
+           a.title, a.author, a.download_url,
+           a.ai_message AS base_ai_message,
+           a.priority_score AS base_priority_score,
+           a.is_important AS base_is_important,
+           v.ai_message AS variant_ai_message,
+           v.priority_score AS variant_priority_score,
+           v.is_important AS variant_is_important,
+           tg.section AS section, tg.groupe AS groupe,
+           tg.lang AS chat_lang
     FROM deliveries d
     JOIN announcements a ON a.id = d.announcement_id
     LEFT JOIN targets tg ON tg.chat_id = d.chat_id
+    LEFT JOIN announcement_variants v
+      ON v.hash = a.hash AND v.section = tg.section AND v.groupe = tg.groupe
     WHERE d.message_id IS NOT NULL
   `);
 
   for (const row of rows) {
-    // La base ne garde que le corps ; l'en-tête et l'auteur sont reconstruits
-    // dans la langue de la cible.
-    const body = cleanAiMessage(row.ai_message);
-    if (body !== row.ai_message) {
+    // Le message d'un groupe est reconstruit depuis SA variante ; la variante
+    // globale ne sert que de secours pour les anciennes annonces.
+    const variantBody = cleanAiMessage(row.variant_ai_message || '');
+    const baseBody = cleanAiMessage(row.base_ai_message || '');
+    const body = variantBody || baseBody;
+
+    if (row.variant_ai_message && variantBody !== row.variant_ai_message) {
+      await db.execute({
+        sql: `UPDATE announcement_variants SET ai_message = ?
+              WHERE hash = ? AND section = ? AND groupe = ?`,
+        args: [
+          variantBody,
+          row.hash,
+          String(row.section || '1'),
+          String(row.groupe || '4')
+        ]
+      }).catch(() => {});
+    }
+    if (row.base_ai_message && baseBody !== row.base_ai_message) {
       await db.execute({
         sql: 'UPDATE announcements SET ai_message = ? WHERE id = ?',
-        args: [body, row.announcement_id]
+        args: [baseBody, row.announcement_id]
       });
     }
+    if (!body) continue;
+
     const text = formatAnnouncementMessage(
-      { ...row, ai_message: body },
+      {
+        ...row,
+        ai_message: body,
+        priority_score:
+          Number(row.variant_priority_score ?? row.base_priority_score) || 50,
+        is_important:
+          Number(row.variant_is_important ?? row.base_is_important) || 0
+      },
       row.chat_lang || LANG
     );
     const payload = {
