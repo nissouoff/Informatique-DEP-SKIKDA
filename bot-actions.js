@@ -34,6 +34,26 @@ const db = createClient({
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// Un groupe converti en supergroupe change d'identifiant Telegram : on reporte
+// le changement dans la base (cibles + livraisons) pour ne rien renvoyer en
+// double, puis on réessaie sur le nouvel identifiant.
+async function migrateChatId(oldId, newId) {
+  if (!oldId || !newId || oldId === newId) return;
+  try {
+    await db.execute({
+      sql: 'UPDATE targets SET chat_id = ? WHERE chat_id = ?',
+      args: [newId, oldId]
+    });
+    await db.execute({
+      sql: 'UPDATE deliveries SET chat_id = ? WHERE chat_id = ?',
+      args: [newId, oldId]
+    });
+    console.log(`Chat ${oldId} migré vers ${newId} (supergroupe).`);
+  } catch (err) {
+    console.error(`Migration ${oldId} -> ${newId} impossible : ${err.message}`);
+  }
+}
+
 async function tgCall(method, payload = {}) {
   for (let attempt = 0; attempt < 6; attempt++) {
     try {
@@ -44,6 +64,13 @@ async function tgCall(method, payload = {}) {
     } catch (err) {
       const status = err?.response?.status;
       const retryAfter = err?.response?.data?.parameters?.retry_after;
+      const migrateTo = err?.response?.data?.parameters?.migrate_to_chat_id;
+      if (migrateTo && payload.chat_id && String(migrateTo) !== String(payload.chat_id)) {
+        await migrateChatId(String(payload.chat_id), String(migrateTo));
+        // Mutation volontaire : l'appelant réutilise le même payload.
+        payload.chat_id = String(migrateTo);
+        continue;
+      }
       // Telegram limite les envois par chat (~1 msg/s) : on attend et on réessaie.
       if (status === 429 && attempt < 5) {
         await sleep(Math.max(Number(retryAfter) || 1, 1) * 1000 + 250);
@@ -582,24 +609,29 @@ async function syncAndSendForTargets(targetList) {
       }
       const sent = await tgCall('sendMessage', payload);
       const messageId = sent?.message_id || null;
+      // `payload.chat_id` peut avoir changé si le groupe est devenu un
+      // supergroupe pendant l'envoi : on enregistre la livraison sur le
+      // nouvel identifiant pour ne jamais renvoyer l'annonce.
+      const chatId = String(payload.chat_id);
+      target.chat_id = chatId;
       await db.execute({
         sql: `INSERT OR REPLACE INTO deliveries
               (announcement_id, chat_id, message_id, pinned, reminded)
               VALUES (?, ?, ?, 0, 0)`,
-        args: [ad.id, String(target.chat_id), messageId]
+        args: [ad.id, chatId, messageId]
       });
 
       let pinned = false;
       if (Number(ad.is_important) === 1 && messageId) {
         try {
           await tgCall('pinChatMessage', {
-            chat_id: String(target.chat_id),
+            chat_id: chatId,
             message_id: messageId,
             disable_notification: true
           });
           await db.execute({
             sql: 'UPDATE deliveries SET pinned = 1 WHERE announcement_id = ? AND chat_id = ?',
-            args: [ad.id, String(target.chat_id)]
+            args: [ad.id, chatId]
           });
           pinned = true;
         } catch (err) {
