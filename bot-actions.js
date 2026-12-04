@@ -449,21 +449,52 @@ function escapeHtml(value) {
 }
 
 // On retire les liens « Voir l'annonce / Plus d'infos » que l'IA ajoute par
-// habitude, et on garantit la présence du nom de l'auteur.
-function cleanAiMessage(text, author) {
-  let message = String(text || '')
+// habitude, les horodatages ISO bruts et les en-têtes génériques inventés.
+// Le badge, le titre et l'auteur sont ajoutés par formatAnnouncementMessage()
+// dans la langue de la cible.
+function cleanAiMessage(text) {
+  return String(text || '')
     .replace(/\\n/g, '\n')
     .replace(/<a\b[^>]*href=["'][^"']*depinfoskikda\.com[^"']*["'][^>]*>[\s\S]*?<\/a>/gi, '')
     .replace(/[^\n]*(?:voir l'annonce|plus d'infos|voir plus|site web)[^\n]*/gi, '')
     .replace(/[^\n]*depinfoskikda\.com[^\n]*/gi, '')
+    // 2026-12-04T09:00 -> 04/12/2026 à 09h00
+    .replace(
+      /(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::\d{2})?/g,
+      (_, y, mo, d, h, mi) => `${d}/${mo}/${y} à ${h}h${mi}`
+    )
+    // Ligne « date seule » inventée par l'IA.
+    .replace(/^\s*\d{2}\/\d{2}\/\d{4}(?:\s*(?:à|au)\s*\d{1,2}h\d{2})?\s*$/gm, '')
+    // En-tête générique déjà présent (le bot ajoute le sien).
+    .replace(/^\s*(?:📢|⚠️|🚨)\s*(?:إعلان|annonce|info|information)\s*\n+/i, '')
+    // Ligne auteur des anciennes versions.
+    .replace(/\n*👤[^\n]*$/u, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
 
-  const name = String(author || '').replace(/\s+/g, ' ').trim();
-  if (name && !message.toLowerCase().includes(name.toLowerCase())) {
-    message += `\n\n👤 Auteur : <b>${escapeHtml(name)}</b>`;
+function announcementBadge(ad, lang) {
+  const score = Number(ad.priority_score) || 50;
+  if (Number(ad.is_important) === 1) {
+    return t(lang, score >= 90 ? 'badge_urgent' : 'badge_important');
   }
-  return message;
+  return t(lang, 'badge_info');
+}
+
+// Message final : badge + titre + corps généré par l'IA + auteur, avec les
+// libellés du bot dans la langue de la cible (le contenu de l'annonce reste
+// dans sa langue d'origine).
+function formatAnnouncementMessage(ad, lang) {
+  const targetLang = normalizeLang(lang || LANG);
+  const title = String(ad.title || '').replace(/\s+/g, ' ').trim();
+  const body = cleanAiMessage(ad.ai_message);
+  const badge = announcementBadge(ad, targetLang);
+  const header = title ? `${badge} <b>${escapeHtml(title)}</b>` : badge;
+  const author = String(ad.author || '').replace(/\s+/g, ' ').trim();
+  const authorLine = author
+    ? `\n\n👤 ${t(targetLang, 'author_label')} : <b>${escapeHtml(author)}</b>`
+    : '';
+  return `${header}\n\n${body}${authorLine}`.trim();
 }
 
 function extractJsonArray(rawText) {
@@ -499,7 +530,10 @@ ${JSON.stringify(newAds, null, 2)}
 Consignes STRICTES :
 1. Lis chaque annonce et cherche la date de l'événement (pas la date de publication). "is_relevant" = false si TOUTES les dates trouvées sont antérieures à aujourd'hui (${todayStr}), ou si l'annonce ne concerne que d'autres groupes que ${cfg.groupe || '4'} ou d'autres sections que ${cfg.section || '1'}. Sinon true.
 2. "priority_score" : 90-100 si demain/48h, 70-89 cette semaine, 40-69 sinon.
-3. "ai_message" : message Telegram vivant, clair, avec emojis, horaire mis en gras (<b>...</b>). Utilise de VRAIES lignes (pas les caractères backslash-n). N'AJOUTE AUCUN lien vers le site (« Voir l'annonce », « Plus d'infos », etc.) : le bot s'en charge séparément. Utilise uniquement les balises HTML Telegram (<b>, <i>, <code>).
+3. "ai_message" : UNIQUEMENT le corps du message. Reprends le texte de l'annonce presque MOT POUR MOT (ne résume pas, ne reformule pas, ne traduis pas) : tu peux seulement ajouter un ou deux emojis par ligne et mettre en gras les horaires et les dates (<b>...</b>). Conserve TOUTES ses informations (groupes, salles, heures, consignes). N'ajoute AUCUN en-tête (pas de « 📢 إعلان », « 📢 Annonce »...), AUCUNE ligne d'auteur et AUCUN lien vers le site : le bot ajoute lui-même le badge, le titre et l'auteur.
+   - N'invente aucune date ni heure : si l'annonce n'en contient pas, n'en mets pas.
+   - N'écris jamais d'horodatage ISO (ex. 2026-12-04T09:00). Écris les dates en clair, comme « jeudi 04/12/2026 à 09h00 ».
+   - Utilise de VRAIES lignes (pas les caractères backslash-n) et uniquement les balises HTML Telegram (<b>, <i>, <code>).
 
 4. "is_important" : true pour une interrogation, un examen, un contrôle, un ajout d'heure ou de séance, une absence de professeur, un changement de salle, un report ou une annulation. false pour une information calme (cours, document, rappel général).
 5. "event_at" : date et heure de l'événement au format ISO local "AAAA-MM-JJTHH:mm", déduites du texte de l'annonce (pas la date de publication).
@@ -580,10 +614,7 @@ async function syncAndSendForTargets(targetList) {
           item.body,
           Number(ai.priority_score) || 50,
           ai.badge_urgence || '📢 INFO',
-          cleanAiMessage(
-            ai.ai_message || `📌 <b>${escapeHtml(item.title)}</b>\n\n${escapeHtml(item.body)}`,
-            item.author
-          ),
+          cleanAiMessage(ai.ai_message || escapeHtml(item.body)),
           relevant ? 1 : 0,
           relevant && isImportantAnnouncement(item, ai) ? 1 : 0,
           relevant ? normalizeEventAt(extractEventDateTime(item) || ai.event_at) : null,
@@ -614,7 +645,7 @@ async function syncAndSendForTargets(targetList) {
     for (const ad of due) {
       const payload = {
         chat_id: String(target.chat_id),
-        text: ad.ai_message,
+        text: formatAnnouncementMessage(ad, target.lang || LANG),
         parse_mode: 'HTML',
         disable_web_page_preview: true
       };
@@ -989,20 +1020,28 @@ async function scheduledRun() {
 async function refreshDeliveredMessages() {
   const { rows } = await db.execute(`
     SELECT d.chat_id, d.message_id, a.id AS announcement_id,
-           a.ai_message, a.author, a.download_url
+           a.title, a.ai_message, a.author, a.priority_score, a.is_important,
+           a.download_url, tg.lang AS chat_lang
     FROM deliveries d
     JOIN announcements a ON a.id = d.announcement_id
+    LEFT JOIN targets tg ON tg.chat_id = d.chat_id
     WHERE d.message_id IS NOT NULL
   `);
 
   for (const row of rows) {
-    const text = cleanAiMessage(row.ai_message, row.author);
-    if (text !== row.ai_message) {
+    // La base ne garde que le corps ; l'en-tête et l'auteur sont reconstruits
+    // dans la langue de la cible.
+    const body = cleanAiMessage(row.ai_message);
+    if (body !== row.ai_message) {
       await db.execute({
         sql: 'UPDATE announcements SET ai_message = ? WHERE id = ?',
-        args: [text, row.announcement_id]
+        args: [body, row.announcement_id]
       });
     }
+    const text = formatAnnouncementMessage(
+      { ...row, ai_message: body },
+      row.chat_lang || LANG
+    );
     const payload = {
       chat_id: row.chat_id,
       message_id: row.message_id,
@@ -1012,7 +1051,9 @@ async function refreshDeliveredMessages() {
     };
     if (row.download_url) {
       payload.reply_markup = {
-        inline_keyboard: [[{ text: t(LANG, 'download_button'), url: row.download_url }]]
+        inline_keyboard: [
+          [{ text: t(row.chat_lang || LANG, 'download_button'), url: row.download_url }]
+        ]
       };
     }
     try {

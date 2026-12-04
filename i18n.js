@@ -103,6 +103,10 @@ const DICT = {
       '{title}\n📅 {when}\n\n' +
       'Plus que quelques heures avant le début.',
     download_button: '📎 Télécharger',
+    badge_info: '📢 INFO',
+    badge_important: '⚠️ IMPORTANT',
+    badge_urgent: '🚨 URGENT',
+    author_label: 'Auteur',
     command_start_desc: 'Démarrer, statut ou demande d\'accès',
     command_config_desc: 'Changer la promotion et le groupe',
     command_depinfoski_desc: 'Démarrer / relancer le scan des annonces',
@@ -210,6 +214,10 @@ const DICT = {
       '{title}\n📅 {when}\n\n' +
       'Less than a few hours left before it starts.',
     download_button: '📎 Download',
+    badge_info: '📢 INFO',
+    badge_important: '⚠️ IMPORTANT',
+    badge_urgent: '🚨 URGENT',
+    author_label: 'Author',
     command_start_desc: 'Start, status or request access',
     command_config_desc: 'Change year and group',
     command_depinfoski_desc: 'Start / restart announcement scan',
@@ -317,6 +325,10 @@ const DICT = {
       '{title}\n📅 {when}\n\n' +
       'لم يتبقَّ سوى ساعات قليلة قبل البداية.',
     download_button: '📎 تحميل',
+    badge_info: '📢 إعلان',
+    badge_important: '⚠️ مهم',
+    badge_urgent: '🚨 عاجل',
+    author_label: 'المصدر',
     command_start_desc: 'التشغيل أو الحالة أو طلب الوصول',
     command_config_desc: 'تغيير السنة والفوج',
     command_depinfoski_desc: 'تشغيل / إعادة تشغيل فحص الإعلانات',
