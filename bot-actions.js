@@ -1215,6 +1215,10 @@ async function answerQuestionInner() {
   await sendAskMessage('ask_almost_done', {}, { reply: true });
 
   if (selected.length === 0) {
+    console.log(
+      `Aucune annonce pertinente pour ${target.annee} / groupe ${target.groupe} ` +
+        `(${merged.length} apres filtre).`
+    );
     await sendAskMessage('ask_no_answer', {}, { reply: true });
     return;
   }
