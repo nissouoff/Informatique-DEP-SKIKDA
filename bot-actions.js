@@ -837,16 +837,24 @@ async function syncAndSendForTargets(targetList) {
     if (candidates.length === 0) {
       // Diagnostic compact (sans corps complet) : pourquoi ces annonces sont
       // rejetées ? Utile quand un scan semble « ne rien faire ».
-      for (const item of toProcess.slice(0, 8)) {
+      const byReason = new Map();
+      for (const item of toProcess) {
         const { reason } = relevanceCheck(item, cfg);
+        const category = reason.replace(/\s*\(.*\)\s*$/, '');
+        byReason.set(category, (byReason.get(category) || 0) + 1);
         const title = String(item.title || item.hash || '')
           .replace(/\s+/g, ' ')
-          .slice(0, 90);
+          .slice(0, 80);
+        const published = item.publishedDate || item.published_date || '?';
         console.log(
           `  rejetée [${cfg.annee}/G${cfg.groupe}/S${cfg.section || '1'}] ` +
-            `"${title}" -> ${reason}`
+            `(pub ${published}) "${title}" -> ${reason}`
         );
       }
+      console.log(
+        `  résumé rejets : ` +
+          [...byReason].map(([k, v]) => `${k}=${v}`).join(', ')
+      );
     }
 
     let aiResults = [];
