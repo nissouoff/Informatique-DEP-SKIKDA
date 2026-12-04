@@ -1108,6 +1108,20 @@ Réponds UNIQUEMENT avec un objet JSON valide, sans texte autour :
   return extractJsonObject(raw);
 }
 
+// Isole les annonces du groupe/section du chat qui pose la question. Les
+// annonces sans groupe/section explicite restent visibles par tous, comme
+// pour l'envoi normal des annonces.
+function isItemForTarget(item, target) {
+  const text = `${item.title || ''}\n${item.body || ''}`;
+  const groups = extractGroups(text);
+  if (groups.size && !groups.has(Number(target.groupe))) return false;
+  const sections = extractSections(text);
+  if (sections.size && target.section && !sections.has(Number(target.section))) {
+    return false;
+  }
+  return true;
+}
+
 async function answerQuestionInner() {
   const question = String(QUESTION || '').trim();
 
@@ -1177,6 +1191,7 @@ async function answerQuestionInner() {
   const seen = new Set();
   for (const item of [...scraped, ...stored]) {
     if (!item || (!item.title && !item.body)) continue;
+    if (!isItemForTarget(item, target)) continue;
     const key = `${item.title || ''}|${item.body || ''}`;
     if (seen.has(key)) continue;
     seen.add(key);
