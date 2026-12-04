@@ -1076,12 +1076,29 @@ function buildVariantFromAI(item, cfg, ai) {
   };
 }
 
+// Journal lisible dans un scan manuel (/depinfoski) : on voit ce que l'IA a
+// réellement résumé pour le groupe, sans exposer tout le texte dans les logs.
+function logVariantPreview(item, cfg, variant) {
+  const title = String(item.title || item.hash || '')
+    .replace(/\s+/g, ' ')
+    .slice(0, 70);
+  const state = Number(variant.is_relevant) === 1 ? 'pertinent' : 'non pertinent';
+  const summary = plainText(variant.ai_message || '')
+    .replace(/\n+/g, ' | ')
+    .slice(0, 220);
+  console.log(
+    `  IA [${cfg.annee}/G${cfg.groupe || '4'}] "${title}" -> ${state}` +
+      (variant.source === 'fallback' ? ' (secours)' : '') +
+      (summary ? ` : ${summary}` : '')
+  );
+}
+
 // Génère uniquement les variantes manquantes pour un couple (section, groupe).
 // Une annonce qui cite G1–G4 produit donc 4 résumés différents, et le groupe 4
 // ne reçoit que la ligne du groupe 4.
 async function ensureVariantsForConfig(cfg, baseItems) {
   const existing = await db.execute({
-    sql: `SELECT hash, source FROM announcement_variants
+    sql: `SELECT hash, source, is_relevant, ai_message FROM announcement_variants
           WHERE annee = ? AND section = ? AND groupe = ?`,
     args: [
       String(cfg.annee),
@@ -1090,6 +1107,9 @@ async function ensureVariantsForConfig(cfg, baseItems) {
     ]
   });
   const known = new Map(existing.rows.map((row) => [row.hash, row.source]));
+  const existingByHash = new Map(
+    existing.rows.map((row) => [row.hash, row])
+  );
 
   const candidates = baseItems.filter((item) =>
     isAnnouncementRelevant(item, cfg)
@@ -1130,6 +1150,15 @@ async function ensureVariantsForConfig(cfg, baseItems) {
     );
   }
 
+  if (MODE === 'scrape') {
+    for (const item of candidates) {
+      const existingVariant = existingByHash.get(item.hash);
+      if (existingVariant) {
+        logVariantPreview(item, cfg, existingVariant);
+      }
+    }
+  }
+
   if (!missing.length) return;
 
   const aiResults = await analyzeWithAI(missing, cfg);
@@ -1149,6 +1178,9 @@ async function ensureVariantsForConfig(cfg, baseItems) {
       );
     }
     await saveVariant(item, cfg, variant);
+    if (MODE === 'scrape') {
+      logVariantPreview(item, cfg, variant);
+    }
   }
 }
 
