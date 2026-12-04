@@ -43,6 +43,7 @@ npx wrangler secret put TURSO_DATABASE_URL
 npx wrangler secret put TURSO_AUTH_TOKEN
 npx wrangler secret put GITHUB_REPO         # nissouoff/Informatique-DEP-SKIKDA
 npx wrangler secret put GITHUB_TOKEN        # PAT avec l'permission "Actions: write" sur le repo
+npx wrangler secret put ADMIN_CHAT_ID       # identifiant Telegram du développeur/admin (DM + boutons)
 npx wrangler deploy
 ```
 
@@ -54,6 +55,18 @@ Le `wrangler.toml` contient un **Cron Trigger Cloudflare** (`0 * * * *`) : le Wo
 curl "https://depinfo-skikda-bot.<TON-SOUS-DOMAINE>.workers.dev/dispatch?secret=TON_WEBHOOK_SECRET&mode=scheduled"
 curl "https://depinfo-skikda-bot.<TON-SOUS-DOMAINE>.workers.dev/dispatch?secret=TON_WEBHOOK_SECRET&mode=scrape&chat_id=-5588620665"
 ```
+
+### Contrôle de l'admin propriétaire
+
+Avant chaque envoi (scan horaire ou `/depinfoski`), le bot vérifie que l'utilisateur approuvé qui a ajouté le bot (`targets.owner_user_id`) est toujours `creator`/`administrator` du groupe.
+
+- Si l'admin a **quitté** le groupe ou a été **rétrogradé** : le groupe est arrêté (`targets.active = 0`) et le développeur reçoit un DM avec l'ancien admin, les admins actuels et deux boutons :
+  - **Laisser le bot en marche** → `targets.admin_override = 1`, le bot continue ;
+  - **Arrêter le groupe** → le bot reste arrêté et poste dans le groupe le message « arrêté par l'ancien administrateur ».
+- Si le bot lui-même n'est plus administrateur (`member`/`restricted`), `bot_admin = 0` et les envois s'arrêtent.
+- En cas d'erreur réseau pendant la vérification, rien n'est coupé.
+
+Nécessite le secret Worker `ADMIN_CHAT_ID` (déjà utilisé par le workflow GitHub).
 
 ## 5. Brancher le webhook Telegram
 

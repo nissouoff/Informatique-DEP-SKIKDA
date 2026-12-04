@@ -218,7 +218,8 @@ async function upsertTarget(db, chat, ownerId, annee, groupe, from, active = 1) 
             groupe = excluded.groupe,
             lang = excluded.lang,
             active = excluded.active,
-            bot_admin = 1`,
+            bot_admin = 1,
+            admin_override = 0`,
     args: [
       String(chat.id),
       chat.title || chat.username || String(chat.id),
