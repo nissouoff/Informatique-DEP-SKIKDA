@@ -110,6 +110,7 @@ async function getDb(env) {
     await ensureColumn('requests', 'kind', "TEXT DEFAULT 'access'");
     await ensureColumn('targets', 'lang', "TEXT DEFAULT 'fr'");
     await ensureColumn('targets', 'bot_admin', 'INTEGER DEFAULT 1');
+    await ensureColumn('targets', 'admin_override', 'INTEGER DEFAULT 0');
     await ensureColumn('announcements', 'is_important', 'INTEGER DEFAULT 0');
     await ensureColumn('announcements', 'event_at', 'TEXT');
     await ensureColumn('announcements', 'download_url', 'TEXT');
@@ -375,6 +376,60 @@ async function handleCallback(cb, env, db) {
     return;
   }
 
+  // Décision du développeur quand l'admin propriétaire d'un groupe a changé.
+  const adminCheck = data.match(/^adminchk:(keep|stop):(-?\d+)$/);
+  if (adminCheck) {
+    if (!env.ADMIN_CHAT_ID || fromId !== String(env.ADMIN_CHAT_ID)) return;
+    const [, action, chatId] = adminCheck;
+    const found = await db.execute({
+      sql: 'SELECT * FROM targets WHERE chat_id = ?',
+      args: [chatId]
+    });
+    const target = found.rows[0];
+    if (!target) {
+      await tg(env, 'editMessageText', {
+        chat_id: cb.message.chat.id,
+        message_id: cb.message.message_id,
+        text: 'Groupe introuvable.',
+        reply_markup: { inline_keyboard: [] }
+      }).catch(() => {});
+      return;
+    }
+
+    const title = target.title || chatId;
+    if (action === 'keep') {
+      await db.execute({
+        sql: 'UPDATE targets SET active = bot_admin, admin_override = 1 WHERE chat_id = ?',
+        args: [chatId]
+      });
+      await tg(env, 'editMessageText', {
+        chat_id: cb.message.chat.id,
+        message_id: cb.message.message_id,
+        text: t('fr', 'owner_lost_kept', { title }),
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [] }
+      }).catch(() => {});
+    } else {
+      await db.execute({
+        sql: 'UPDATE targets SET active = 0, admin_override = 0 WHERE chat_id = ?',
+        args: [chatId]
+      });
+      await tg(env, 'editMessageText', {
+        chat_id: cb.message.chat.id,
+        message_id: cb.message.message_id,
+        text: t('fr', 'owner_lost_stopped', { title }),
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [] }
+      }).catch(() => {});
+      await tg(env, 'sendMessage', {
+        chat_id: chatId,
+        text: t(target.lang || 'fr', 'stopped_by_former_admin'),
+        parse_mode: 'HTML'
+      }).catch(() => {});
+    }
+    return;
+  }
+
   const match = data.match(/^(approve|reject):(\d+)$/);
   if (!match) return;
 
@@ -454,6 +509,13 @@ async function handleMyChatMember(event, env, db) {
   } else if (status === 'left' || status === 'kicked') {
     await db.execute({
       sql: 'UPDATE targets SET active = 0, bot_admin = 0 WHERE chat_id = ?',
+      args: [String(chat.id)]
+    });
+  } else if (status === 'member' || status === 'restricted') {
+    // Le bot n'est plus administrateur (rétrogradé ou droits retirés) :
+    // on arrête les envois tant qu'il n'est pas re-promu admin.
+    await db.execute({
+      sql: 'UPDATE targets SET bot_admin = 0 WHERE chat_id = ?',
       args: [String(chat.id)]
     });
   }

@@ -124,6 +124,7 @@ async function ensureSchema() {
   await ensureColumn('requests', 'kind', "TEXT DEFAULT 'access'");
   await ensureColumn('targets', 'lang', "TEXT DEFAULT 'fr'");
   await ensureColumn('targets', 'bot_admin', 'INTEGER DEFAULT 1');
+  await ensureColumn('targets', 'admin_override', 'INTEGER DEFAULT 0');
   await ensureColumn('announcements', 'is_important', 'INTEGER DEFAULT 0');
   await ensureColumn('announcements', 'event_at', 'TEXT');
   await ensureColumn('announcements', 'download_url', 'TEXT');
@@ -497,6 +498,169 @@ function formatAnnouncementMessage(ad, lang) {
   return `${header}\n\n${body}${authorLine}`.trim();
 }
 
+// Liste lisible des administrateurs actuels (hors bots et hors le bot lui-même).
+function formatAdminsList(admins) {
+  const botId = String(TELEGRAM_TOKEN || '').split(':')[0];
+  const lines = (Array.isArray(admins) ? admins : [])
+    .filter((m) => m?.user && !m.user.is_bot && String(m.user.id) !== botId)
+    .map((m) => {
+      const name = [m.user.first_name, m.user.last_name].filter(Boolean).join(' ');
+      const username = m.user.username ? ` (@${m.user.username})` : '';
+      return `• ${escapeHtml(name || m.user.username || String(m.user.id))}${escapeHtml(username)}`;
+    });
+  return lines.length ? lines.join('\n') : '—';
+}
+
+// Vérifie que l'admin qui a fait approuver le bot (propriétaire de la cible)
+// est toujours administrateur du groupe/canal. En cas de doute (erreur réseau),
+// on ne coupe rien : seuls les statuts explicites arrêtent le groupe.
+async function checkTargetOwner(target) {
+  if (Number(target.admin_override) === 1) return { ok: true };
+  const ownerId = target.owner_user_id;
+  if (!ownerId) return { ok: true };
+
+  // Pour un canal, getChatMember n'est pas fiable : on passe par la liste des
+  // administrateurs.
+  if (String(target.chat_type || '') === 'channel') {
+    try {
+      const admins = await tgCall('getChatAdministrators', {
+        chat_id: String(target.chat_id)
+      });
+      const found = (admins || []).find(
+        (m) => String(m?.user?.id) === String(ownerId)
+      );
+      if (found) return { ok: true, status: found.status };
+      return { ok: false, status: 'left' };
+    } catch (err) {
+      console.warn(
+        `Vérification admin du canal ${target.title || target.chat_id} impossible : ` +
+          `${err?.response?.data?.description || err.message}`
+      );
+      return { ok: true };
+    }
+  }
+
+  try {
+    const member = await tgCall('getChatMember', {
+      chat_id: String(target.chat_id),
+      user_id: String(ownerId)
+    });
+    const status = String(member?.status || '');
+    if (status === 'creator' || status === 'administrator') return { ok: true, status };
+    return { ok: false, status: status || 'left', member };
+  } catch (err) {
+    const desc = String(err?.response?.data?.description || err?.message || '');
+    if (
+      /user not found|participant_id_invalid|chat not found|bot is not a member|bot was kicked/i.test(
+        desc
+      )
+    ) {
+      return { ok: false, status: 'left', reason: desc };
+    }
+    console.warn(
+      `Vérification admin de ${target.title || target.chat_id} impossible : ${desc || 'erreur inconnue'}`
+    );
+    return { ok: true };
+  }
+}
+
+// Arrête le groupe et prévient le développeur avec deux boutons.
+async function handleOwnerLost(target, check) {
+  const chatId = String(target.chat_id);
+  const ownerId = String(target.owner_user_id || '');
+  const ownerRow = ownerId
+    ? (
+        await db.execute({
+          sql: 'SELECT full_name, username FROM users WHERE user_id = ?',
+          args: [ownerId]
+        })
+      ).rows[0]
+    : null;
+
+  const ownerName =
+    ownerRow?.full_name ||
+    [check.member?.user?.first_name, check.member?.user?.last_name]
+      .filter(Boolean)
+      .join(' ') ||
+    ownerRow?.username ||
+    check.member?.user?.username ||
+    ownerId ||
+    'inconnu';
+  const ownerUsername = ownerRow?.username || check.member?.user?.username;
+  const ownerLabel = ownerUsername
+    ? `${ownerName} (@${ownerUsername})`
+    : String(ownerName);
+
+  let admins = [];
+  try {
+    admins = await tgCall('getChatAdministrators', { chat_id: chatId });
+  } catch (err) {
+    console.warn(
+      `Liste des admins de ${target.title || chatId} indisponible : ` +
+        `${err?.response?.data?.description || err.message}`
+    );
+  }
+
+  // Le groupe s'arrête immédiatement : plus aucune annonce ne part tant que le
+  // développeur n'a pas tranché.
+  await db.execute({
+    sql: 'UPDATE targets SET active = 0 WHERE chat_id = ?',
+    args: [chatId]
+  });
+  console.log(
+    `Admin propriétaire absent de ${target.title || chatId} : bot arrêté, développeur prévenu.`
+  );
+
+  if (!ADMIN_CHAT_ID) {
+    console.log('ADMIN_CHAT_ID non défini : DM au développeur impossible.');
+    return;
+  }
+
+  const leftGroup = ['left', 'kicked'].includes(String(check.status));
+  const text = t('fr', 'owner_lost_dm', {
+    title: target.title || chatId,
+    owner: ownerLabel,
+    status: t('fr', leftGroup ? 'owner_status_left' : 'owner_status_demoted'),
+    admins: formatAdminsList(admins)
+  });
+
+  await tgCall('sendMessage', {
+    chat_id: ADMIN_CHAT_ID,
+    text,
+    parse_mode: 'HTML',
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: t('fr', 'keep_running'), callback_data: `adminchk:keep:${chatId}` },
+          { text: t('fr', 'stop_group'), callback_data: `adminchk:stop:${chatId}` }
+        ]
+      ]
+    }
+  });
+}
+
+// Avant tout envoi, on ne garde que les groupes dont le propriétaire approuvé
+// est toujours administrateur (sauf décision explicite « laisser en marche »).
+async function filterTargetsWithOwnerAdmin(targetList) {
+  const valid = [];
+  for (const target of targetList) {
+    const check = await checkTargetOwner(target);
+    if (check.ok) {
+      valid.push(target);
+      continue;
+    }
+    try {
+      await handleOwnerLost(target, check);
+    } catch (err) {
+      console.error(
+        `Traitement du départ admin de ${target.title || target.chat_id} impossible : ${err.message}`
+      );
+    }
+  }
+  return valid;
+}
+
+
 function extractJsonArray(rawText) {
   const cleaned = rawText
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
@@ -560,6 +724,11 @@ Réponds UNIQUEMENT avec un tableau JSON contenant EXACTEMENT une entrée par an
 
 async function syncAndSendForTargets(targetList) {
   if (!targetList || targetList.length === 0) return;
+
+  // Contrôle avant envoi : l'admin qui a fait approuver le bot doit toujours
+  // être administrateur du groupe.
+  targetList = await filterTargetsWithOwnerAdmin(targetList);
+  if (targetList.length === 0) return;
 
   const uniqueConfigs = new Map();
   for (const item of targetList) {

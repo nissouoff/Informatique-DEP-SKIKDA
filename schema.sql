@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS targets (
   groupe TEXT NOT NULL DEFAULT '4',
   active INTEGER DEFAULT 1,
   bot_admin INTEGER DEFAULT 1,
+  admin_override INTEGER DEFAULT 0,
   lang TEXT DEFAULT 'fr'
 );
 

@@ -109,6 +109,21 @@ const DICT = {
     badge_important: '⚠️ IMPORTANT',
     badge_urgent: '🚨 URGENT',
     author_label: 'Auteur',
+    owner_status_left: 'a quitté le groupe',
+    owner_status_demoted: 'n\'est plus administrateur',
+    owner_lost_dm:
+      '⚠️ <b>Changement d\'administrateur détecté</b>\n' +
+      'Groupe : <b>{title}</b>\n' +
+      'Ancien admin : <b>{owner}</b> ({status})\n\n' +
+      'Nouveaux admins :\n{admins}\n\n' +
+      'Le bot est arrêté dans ce groupe. Que veux-tu faire ?',
+    keep_running: '▶️ Laisser le bot en marche',
+    stop_group: '⏹ Arrêter le groupe',
+    owner_lost_kept: '✅ <b>Le bot continue dans « {title} ».</b>',
+    owner_lost_stopped: '⏹ <b>Le bot est arrêté dans « {title} ».</b>',
+    stopped_by_former_admin:
+      '🚫 <b>Le bot a été arrêté par l\'ancien administrateur du groupe.</b>\n' +
+      'Pour le réactiver, contacte l\'administrateur : @anisSarroub',
     command_start_desc: 'Démarrer, statut ou demande d\'accès',
     command_config_desc: 'Changer la promotion et le groupe',
     command_depinfoski_desc: 'Démarrer / relancer le scan des annonces',
@@ -222,6 +237,21 @@ const DICT = {
     badge_important: '⚠️ IMPORTANT',
     badge_urgent: '🚨 URGENT',
     author_label: 'Author',
+    owner_status_left: 'left the group',
+    owner_status_demoted: 'is no longer an administrator',
+    owner_lost_dm:
+      '⚠️ <b>Administrator change detected</b>\n' +
+      'Group: <b>{title}</b>\n' +
+      'Previous admin: <b>{owner}</b> ({status})\n\n' +
+      'New admins:\n{admins}\n\n' +
+      'The bot is stopped in this group. What do you want to do?',
+    keep_running: '▶️ Keep the bot running',
+    stop_group: '⏹ Stop the group',
+    owner_lost_kept: '✅ <b>The bot keeps running in “{title}”.</b>',
+    owner_lost_stopped: '⏹ <b>The bot is stopped in “{title}”.</b>',
+    stopped_by_former_admin:
+      '🚫 <b>The bot was stopped by the group\'s former administrator.</b>\n' +
+      'To reactivate it, contact the administrator: @anisSarroub',
     command_start_desc: 'Start, status or request access',
     command_config_desc: 'Change year and group',
     command_depinfoski_desc: 'Start / restart announcement scan',
@@ -335,6 +365,21 @@ const DICT = {
     badge_important: '⚠️ مهم',
     badge_urgent: '🚨 عاجل',
     author_label: 'المصدر',
+    owner_status_left: 'غادر المجموعة',
+    owner_status_demoted: 'لم يعد مسؤولاً',
+    owner_lost_dm:
+      '⚠️ <b>تم اكتشاف تغيير المسؤول</b>\n' +
+      'المجموعة: <b>{title}</b>\n' +
+      'المسؤول السابق: <b>{owner}</b> ({status})\n\n' +
+      'المسؤولون الجدد:\n{admins}\n\n' +
+      'تم إيقاف البوت في هذه المجموعة. ماذا تريد أن تفعل؟',
+    keep_running: '▶️ إبقاء البوت يعمل',
+    stop_group: '⏹ إيقاف المجموعة',
+    owner_lost_kept: '✅ <b>البوت يستمر في «{title}».</b>',
+    owner_lost_stopped: '⏹ <b>تم إيقاف البوت في «{title}».</b>',
+    stopped_by_former_admin:
+      '🚫 <b>تم إيقاف البوت من طرف المسؤول السابق للمجموعة.</b>\n' +
+      'لإعادة تشغيله، تواصل مع المسؤول: @anisSarroub',
     command_start_desc: 'التشغيل أو الحالة أو طلب الوصول',
     command_config_desc: 'تغيير السنة والفوج',
     command_depinfoski_desc: 'تشغيل / إعادة تشغيل فحص الإعلانات',
