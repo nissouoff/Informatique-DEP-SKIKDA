@@ -134,6 +134,9 @@ const DICT = {
       '⚠️ <b>Un autre utilisateur utilise déjà le bot pour la même année et le même groupe ({year} — Groupe {groupe}) :</b>\n' +
       '{chats}\n\n' +
       'Vérifie qu\'il s\'agit bien d\'un autre groupe avant d\'accepter.',
+    ask_prompt:
+      '❓ <b>Quelle est ta question ?</b>\n' +
+      'Réponds à ce message avec ta question (ou tape <code>/askdepinfo ta question</code>).',
     ask_usage:
       '❓ <b>Utilisation :</b> <code>/askdepinfo ta question</code>\n' +
       'Exemple : <code>/askdepinfo est-ce qu\'on a un TD de gestion de projet demain ?</code>',
@@ -297,6 +300,9 @@ const DICT = {
       '⚠️ <b>Another user already uses the bot for the same year and group ({year} — Group {groupe}):</b>\n' +
       '{chats}\n\n' +
       'Check that this is really a different group before approving.',
+    ask_prompt:
+      '❓ <b>What is your question?</b>\n' +
+      'Reply to this message with your question (or type <code>/askdepinfo your question</code>).',
     ask_usage:
       '❓ <b>Usage:</b> <code>/askdepinfo your question</code>\n' +
       'Example: <code>/askdepinfo is there a project management tutorial tomorrow?</code>',
@@ -460,6 +466,9 @@ const DICT = {
       '⚠️ <b>يستخدم مستخدم آخر البوت بالفعل لنفس السنة ونفس الفوج ({year} — الفوج {groupe}):</b>\n' +
       '{chats}\n\n' +
       'تأكد من أنها مجموعة مختلفة قبل الموافقة.',
+    ask_prompt:
+      '❓ <b>ما هو سؤالك؟</b>\n' +
+      'أجب على هذه الرسالة بسؤالك (أو اكتب <code>/askdepinfo سؤالك</code>).',
     ask_usage:
       '❓ <b>الاستخدام:</b> <code>/askdepinfo سؤالك</code>\n' +
       'مثال: <code>/askdepinfo هل لدينا حصة أعمال موجهة في تسيير المشاريع غدا؟</code>',

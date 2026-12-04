@@ -84,6 +84,13 @@ const SCHEMA_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS ask_locks (
     chat_id TEXT PRIMARY KEY,
     asked_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,
+  `CREATE TABLE IF NOT EXISTS ask_prompts (
+    chat_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    message_id INTEGER NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (chat_id, user_id, message_id)
   )`
 ];
 
@@ -752,13 +759,39 @@ async function handleAskDepinfo(msg, env, db) {
   }
 
   if (!question) {
-    await tg(env, 'sendMessage', {
+    // Telegram envoie la commande dès qu'on la tape dans la liste : on invite
+    // l'utilisateur à répondre à ce message, ce qui évite de retaper la
+    // commande (le bot ne peut pas pré-remplir la zone de saisie).
+    const prompt = await tg(env, 'sendMessage', {
       chat_id: chat.id,
-      text: t(lang, 'ask_usage'),
+      text: t(lang, 'ask_prompt'),
       parse_mode: 'HTML',
       reply_to_message_id: msg.message_id,
       allow_sending_without_reply: true
-    }).catch(() => {});
+    }).catch((err) => {
+      console.log(
+        `Invite de question impossible dans ${chat.id} : ${err.message}`
+      );
+      return null;
+    });
+    if (prompt?.message_id) {
+      await db
+        .execute({
+          sql: `INSERT OR REPLACE INTO ask_prompts
+                  (chat_id, user_id, message_id, created_at)
+                VALUES (?, ?, ?, CURRENT_TIMESTAMP)`,
+          args: [String(chat.id), senderId, Number(prompt.message_id)]
+        })
+        .catch((err) =>
+          console.log(`Enregistrement de l'invite impossible : ${err.message}`)
+        );
+      await db
+        .execute({
+          sql: `DELETE FROM ask_prompts
+                WHERE created_at <= datetime('now', '-15 minutes')`
+        })
+        .catch(() => {});
+    }
     return;
   }
 
@@ -829,6 +862,40 @@ async function handleAskDepinfo(msg, env, db) {
       parse_mode: 'HTML'
     }).catch(() => {});
   }
+}
+
+// Quand un membre répond à l'invite « Quelle est ta question ? », on traite sa
+// réponse comme la question d'un /askdepinfo (sans lui faire retaper la
+// commande).
+async function handleAskPromptReply(msg, env, db) {
+  if (!['group', 'supergroup'].includes(msg.chat?.type)) return;
+  if (!msg.from || msg.from.is_bot) return;
+  const reply = msg.reply_to_message;
+  if (!reply || !reply.from?.is_bot) return;
+  const text = String(msg.text || '').trim();
+  if (!text) return;
+
+  const chatId = String(msg.chat.id);
+  const userId = String(msg.from.id);
+  const promptId = Number(reply.message_id);
+
+  const found = await db.execute({
+    sql: `SELECT 1 FROM ask_prompts
+          WHERE chat_id = ? AND user_id = ? AND message_id = ?
+          LIMIT 1`,
+    args: [chatId, userId, promptId]
+  });
+  if (!found.rows.length) return;
+
+  await db.execute({
+    sql: `DELETE FROM ask_prompts
+          WHERE chat_id = ? AND user_id = ? AND message_id = ?`,
+    args: [chatId, userId, promptId]
+  });
+
+  // On réutilise exactement le flux /askdepinfo (verrou 60 s, message vivant,
+  // workflow ask) en préfixant le texte de la commande.
+  await handleAskDepinfo({ ...msg, text: `/askdepinfo ${text}` }, env, db);
 }
 
 async function handlePrivateMessage(msg, env, db) {
@@ -1101,6 +1168,8 @@ async function handleUpdate(update, env) {
       await handleStopDepinfo(msg, env, db);
     } else if (/^\/askdepinfo(@\w+)?$/.test(command)) {
       await handleAskDepinfo(msg, env, db);
+    } else {
+      await handleAskPromptReply(msg, env, db);
     }
   }
 }

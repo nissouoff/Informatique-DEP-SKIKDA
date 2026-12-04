@@ -84,6 +84,8 @@ Avant chaque envoi (scan horaire ou `/depinfoski`), le bot vérifie que l'utilis
 
 `/askdepinfo <question>` est ouvert à **tous les membres** des groupes où le bot tourne (pas seulement aux admins).
 
+Si le membre tape `/askdepinfo` **sans question**, le bot répond « Quelle est ta question ? » et il suffit de **répondre à ce message** avec la question : elle est traitée comme un `/askdepinfo`, sans retaper la commande. (Telegram envoie la commande dès qu'on la choisit dans la liste : le bot ne peut pas pré-remplir la zone de saisie, d'où ce système de réponse.)
+
 1. Le Worker vérifie que le groupe est actif, que le bot est admin et que le propriétaire approuvé est toujours admin du groupe.
 2. Il pose un **verrou atomique de 60 secondes par groupe** dans la table `ask_locks` : une seule question acceptée par minute et par groupe. Une question refusée (trop longue, hors sujet) ne consomme pas le verrou.
 3. Il envoie immédiatement un message « vivant » (`🤖 <nom>, attends je vérifie dans les annonces…`), puis déclenche le workflow en mode `ask`.
@@ -124,6 +126,8 @@ Choisis une promotion, envoie le numéro de groupe : la demande part à l'admin 
 Quand l'admin clique sur ✅, le workflow déclenche l'acceptation et le message à l'utilisateur.
 `/config` (utilisateur accepté) permet de soumettre une nouvelle promotion/groupe. Le bot s'arrête partout jusqu'à acceptation du changement par l'admin.
 `/depinfoski` dans un groupe où le bot est admin lance le scraping immédiatement, puis le workflow rescane le site toutes les heures. Seuls les administrateurs du groupe peuvent l'utiliser ; si le bot est déjà en marche, il le signale. À la fin du scan manuel, le bot poste un message récapitulatif (« analyse terminée : N annonce(s) envoyée(s) » ou « aucune nouvelle annonce pertinente »), pour qu'un scan sans résultat ne soit pas confondu avec un scan qui ne démarre pas. `/stopdepinfo` (admin du groupe uniquement) l'arrête dans ce groupe et affiche « DEP INFO SKI HORS SERVICE ». Pour que les annonces importantes soient épinglées, le bot doit aussi avoir le droit **« épingler des messages »** dans les droits d'administrateur du groupe.
+
+> Dans un groupe, quand on choisit une commande dans la liste Telegram, le client ajoute automatiquement le nom du bot : `/depinfoski@depinfoski_bot`. C'est le comportement normal de Telegram (pour router la commande vers le bon bot) et le bot accepte les deux formes. On peut aussi taper la commande à la main pour qu'elle parte sans suffixe.
 
 `/askdepinfo est-ce qu'on a un TD demain ?` peut être envoyé par n'importe quel membre : le bot répond « attends je vérifie », puis donne la réponse (ou un refus). Une deuxième question dans la même minute reçoit le temps d'attente restant.
 

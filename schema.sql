@@ -76,3 +76,13 @@ CREATE TABLE IF NOT EXISTS ask_locks (
   chat_id TEXT PRIMARY KEY,
   asked_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+-- Invite envoyée quand /askdepinfo est utilisé sans question : le membre peut
+-- répondre à ce message avec sa question au lieu de retaper la commande.
+CREATE TABLE IF NOT EXISTS ask_prompts (
+  chat_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  message_id INTEGER NOT NULL,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (chat_id, user_id, message_id)
+);
