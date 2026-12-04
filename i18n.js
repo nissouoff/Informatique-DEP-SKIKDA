@@ -15,7 +15,8 @@ const DICT = {
       '📨 <b>Demande envoyée à l\'administrateur !</b>\n' +
       '• Promotion : <b>{year}</b>\n' +
       '• Groupe : <b>{groupe}</b>\n' +
-      '• Statut : <i>en attente de réponse</i>',
+      '• Statut : <i>en attente de réponse</i>\n\n' +
+      '💬 DM <b>@anisSarroub</b> pour plus d\'information.',
     pending_approval: '⏳ Ta demande est toujours <b>en attente d\'acceptation</b> par l\'administrateur.',
     access_active:
       '✅ Ton accès est actif (<b>{year} — Groupe {groupe}</b>).\n' +
@@ -87,7 +88,8 @@ const DICT = {
       'Configuration validée : <b>{year} — Groupe {groupe}</b>\n\n' +
       'Pour démarrer le bot :\n' +
       '1️⃣ Ajoute <b>@depinfoski_bot</b> comme <b>administrateur</b> de ton groupe ou canal, avec l\'autorisation d\'envoyer des messages et d\'épingler des messages.\n' +
-      '2️⃣ Tape <code>/depinfoski</code> dans ce groupe. Le bot répondra « DEP INFO SKI en marche » et lancera le scan des annonces.',
+      '2️⃣ Tape <code>/depinfoski</code> dans ce groupe. Le bot répondra « DEP INFO SKI en marche » et lancera le scan des annonces.\n\n' +
+      '💬 Développeur : <b>@anisSarroub</b>',
     config_accepted_user:
       '🎉 <b>Changement accepté !</b>\n' +
       'Nouvelle configuration : <b>{year} — Groupe {groupe}</b>\n\n' +
@@ -126,7 +128,8 @@ const DICT = {
       '📨 <b>Request sent to the administrator!</b>\n' +
       '• Year: <b>{year}</b>\n' +
       '• Group: <b>{groupe}</b>\n' +
-      '• Status: <i>waiting for a reply</i>',
+      '• Status: <i>waiting for a reply</i>\n\n' +
+      '💬 DM <b>@anisSarroub</b> for more information.',
     pending_approval: '⏳ Your request is still <b>waiting for the administrator\'s approval</b>.',
     access_active:
       '✅ Your access is active (<b>{year} — Group {groupe}</b>).\n' +
@@ -198,7 +201,8 @@ const DICT = {
       'Configuration confirmed: <b>{year} — Group {groupe}</b>\n\n' +
       'To start the bot:\n' +
       '1️⃣ Add <b>@depinfoski_bot</b> as an <b>administrator</b> of your group or channel, with permission to send and pin messages.\n' +
-      '2️⃣ Type <code>/depinfoski</code> in that group. The bot will reply "DEP INFO SKI is running" and start scanning announcements.',
+      '2️⃣ Type <code>/depinfoski</code> in that group. The bot will reply "DEP INFO SKI is running" and start scanning announcements.\n\n' +
+      '💬 Developer: <b>@anisSarroub</b>',
     config_accepted_user:
       '🎉 <b>Change accepted!</b>\n' +
       'New configuration: <b>{year} — Group {groupe}</b>\n\n' +
@@ -237,7 +241,8 @@ const DICT = {
       '📨 <b>تم إرسال الطلب إلى المسؤول!</b>\n' +
       '• السنة: <b>{year}</b>\n' +
       '• الفوج: <b>{groupe}</b>\n' +
-      '• الحالة: <i>في انتظار الرد</i>',
+      '• الحالة: <i>في انتظار الرد</i>\n\n' +
+      '💬 راسل <b>@anisSarroub</b> لمزيد من المعلومات.',
     pending_approval: '⏳ لا يزال طلبك <b>في انتظار موافقة المسؤول</b>.',
     access_active:
       '✅ تم تفعيل وصولك (<b>{year} — الفوج {groupe}</b>).\n' +
@@ -309,7 +314,8 @@ const DICT = {
       'الإعدادات المؤكدة: <b>{year} — الفوج {groupe}</b>\n\n' +
       'لتشغيل البوت:\n' +
       '1️⃣ أضف <b>@depinfoski_bot</b> كـ <b>مسؤول</b> في مجموعتك أو قناتك، مع صلاحية إرسال الرسائل وتثبيت الرسائل.\n' +
-      '2️⃣ اكتب <code>/depinfoski</code> في المجموعة. سيجيب البوت "DEP INFO SKI يعمل الآن" ويبدأ فحص الإعلانات.',
+      '2️⃣ اكتب <code>/depinfoski</code> في المجموعة. سيجيب البوت "DEP INFO SKI يعمل الآن" ويبدأ فحص الإعلانات.\n\n' +
+      '💬 المطوّر: <b>@anisSarroub</b>',
     config_accepted_user:
       '🎉 <b>تم قبول التغيير!</b>\n' +
       'الإعدادات الجديدة: <b>{year} — الفوج {groupe}</b>\n\n' +

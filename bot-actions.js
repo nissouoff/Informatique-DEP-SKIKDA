@@ -569,20 +569,27 @@ async function syncAndSendForTargets(targetList) {
 
   for (const cfg of uniqueConfigs.values()) {
     const scraped = await scrapeByYear(cfg.annee);
-    const unseen = [];
-    for (const item of scraped) {
-      const exists = await db.execute({
-        sql: 'SELECT id FROM announcements WHERE hash = ?',
-        args: [item.hash]
-      });
-      if (exists.rows.length === 0) unseen.push(item);
-    }
 
-    if (unseen.length === 0) continue;
+    // Une annonce est stockée une fois par année, mais sa pertinence dépend
+    // aussi du groupe : une annonce « licence2 » qui cite le groupe 4 est
+    // d'abord jugée non pertinente pour le groupe 5. On réévalue donc les
+    // annonces déjà stockées comme non pertinentes afin qu'un autre groupe de
+    // la même année puisse les recevoir.
+    const existing = await db.execute({
+      sql: 'SELECT hash, is_relevant FROM announcements WHERE annee = ?',
+      args: [String(cfg.annee)]
+    });
+    const known = new Map(
+      existing.rows.map((row) => [row.hash, Number(row.is_relevant) === 1])
+    );
+    // Nouvelles annonces + annonces déjà vues mais jamais pertinentes.
+    const toProcess = scraped.filter((item) => known.get(item.hash) !== true);
+
+    if (toProcess.length === 0) continue;
 
     // 1er filtre déterministe : on ne présente à l'IA que les annonces
     // dont la date n'est pas passée et qui visent la bonne classe.
-    const candidates = unseen.filter((item) => isAnnouncementRelevant(item, cfg));
+    const candidates = toProcess.filter((item) => isAnnouncementRelevant(item, cfg));
     console.log(
       `${cfg.annee} / Groupe ${cfg.groupe} : ${scraped.length} annonces, ` +
         `${candidates.length} après filtre date/groupe.`
@@ -595,15 +602,28 @@ async function syncAndSendForTargets(targetList) {
     const aiMap = new Map(aiResults.filter((r) => r?.hash).map((r) => [r.hash, r]));
     const candidateHashes = new Set(candidates.map((item) => item.hash));
 
-    for (const item of unseen) {
+    for (const item of toProcess) {
       const ai = aiMap.get(item.hash) || {};
       const relevant = candidateHashes.has(item.hash) && ai.is_relevant !== false;
       await db.execute({
         sql: `
-          INSERT OR IGNORE INTO announcements
+          INSERT INTO announcements
             (hash, annee, author, published_date, title, body, priority_score, badge_urgence, ai_message,
              is_relevant, is_important, event_at, download_url)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(hash) DO UPDATE SET
+            -- La pertinence ne fait que progresser : un groupe concerné ne doit
+            -- jamais être bloqué par l'évaluation d'un autre groupe.
+            is_relevant = MAX(announcements.is_relevant, excluded.is_relevant),
+            is_important = MAX(announcements.is_important, excluded.is_important),
+            priority_score = MAX(announcements.priority_score, excluded.priority_score),
+            ai_message = CASE
+              WHEN excluded.is_relevant = 1 AND announcements.is_relevant = 0
+              THEN excluded.ai_message
+              ELSE announcements.ai_message
+            END,
+            event_at = COALESCE(announcements.event_at, excluded.event_at),
+            download_url = COALESCE(announcements.download_url, excluded.download_url)
         `,
         args: [
           item.hash,
