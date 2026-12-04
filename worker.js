@@ -420,23 +420,20 @@ async function handleCallback(cb, env, db) {
   // Décision du développeur quand l'admin propriétaire d'un groupe a changé.
   const adminCheck = data.match(/^adminchk:(keep|stop):(-?\d+)$/);
   if (adminCheck) {
-    if (!env.ADMIN_CHAT_ID || fromId !== String(env.ADMIN_CHAT_ID)) return;
     const [, action, chatId] = adminCheck;
     const found = await db.execute({
       sql: 'SELECT * FROM targets WHERE chat_id = ?',
       args: [chatId]
     });
     const target = found.rows[0];
-    if (!target) {
-      await tg(env, 'editMessageText', {
-        chat_id: cb.message.chat.id,
-        message_id: cb.message.message_id,
-        text: 'Groupe introuvable.',
-        reply_markup: { inline_keyboard: [] }
-      }).catch(() => {});
-      return;
-    }
+    // La décision appartient au propriétaire qui a activé le bot. Le
+    // développeur reste autorisé en secours (DM de secours ou anciens boutons).
+    const isOwner = target && String(target.owner_user_id || '') === fromId;
+    const isDev =
+      Boolean(env.ADMIN_CHAT_ID) && fromId === String(env.ADMIN_CHAT_ID);
+    if (!target || (!isOwner && !isDev)) return;
 
+    const lang = langOf(cb.from);
     const title = escapeHtml(target.title || chatId);
     if (action === 'keep') {
       await db.execute({
@@ -446,7 +443,7 @@ async function handleCallback(cb, env, db) {
       await tg(env, 'editMessageText', {
         chat_id: cb.message.chat.id,
         message_id: cb.message.message_id,
-        text: t('fr', 'owner_lost_kept', { title }),
+        text: t(lang, 'owner_lost_kept', { title }),
         parse_mode: 'HTML',
         reply_markup: { inline_keyboard: [] }
       }).catch(() => {});
@@ -458,7 +455,7 @@ async function handleCallback(cb, env, db) {
       await tg(env, 'editMessageText', {
         chat_id: cb.message.chat.id,
         message_id: cb.message.message_id,
-        text: t('fr', 'owner_lost_stopped', { title }),
+        text: t(lang, 'owner_lost_stopped', { title }),
         parse_mode: 'HTML',
         reply_markup: { inline_keyboard: [] }
       }).catch(() => {});

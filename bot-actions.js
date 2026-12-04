@@ -578,7 +578,7 @@ async function handleOwnerLost(target, check) {
   const ownerRow = ownerId
     ? (
         await db.execute({
-          sql: 'SELECT full_name, username FROM users WHERE user_id = ?',
+          sql: 'SELECT full_name, username, lang FROM users WHERE user_id = ?',
           args: [ownerId]
         })
       ).rows[0]
@@ -597,6 +597,9 @@ async function handleOwnerLost(target, check) {
   const ownerLabel = ownerUsername
     ? `${escapeHtml(ownerName)} (@${escapeHtml(ownerUsername)})`
     : escapeHtml(ownerName);
+  const ownerLang = normalizeLang(
+    ownerRow?.lang || check.member?.user?.language_code || LANG
+  );
 
   let admins = [];
   try {
@@ -609,41 +612,72 @@ async function handleOwnerLost(target, check) {
   }
 
   // Le groupe s'arrête immédiatement : plus aucune annonce ne part tant que le
-  // développeur n'a pas tranché.
+  // propriétaire n'a pas tranché.
   await db.execute({
     sql: 'UPDATE targets SET active = 0 WHERE chat_id = ?',
     args: [chatId]
   });
   console.log(
-    `Admin propriétaire absent de ${target.title || chatId} : bot arrêté, développeur prévenu.`
+    `Admin propriétaire absent de ${target.title || chatId} : bot arrêté.`
   );
 
-  if (!ADMIN_CHAT_ID) {
-    console.log('ADMIN_CHAT_ID non défini : DM au développeur impossible.');
+  // La décision (relancer / arrêter) revient à l'utilisateur qui a activé le
+  // bot, pas au développeur. Le développeur n'est notifié qu'en secours si le
+  // DM au propriétaire échoue (bot bloqué ou jamais démarré en privé).
+  const recipientId = ownerId || String(ADMIN_CHAT_ID || '');
+  if (!recipientId) {
+    console.log('Aucun destinataire pour la décision (propriétaire/dev absent).');
     return;
   }
 
   const leftGroup = ['left', 'kicked'].includes(String(check.status));
-  const text = t('fr', 'owner_lost_dm', {
+  const text = t(ownerLang, 'owner_lost_dm', {
     title: escapeHtml(target.title || chatId),
     owner: ownerLabel,
-    status: t('fr', leftGroup ? 'owner_status_left' : 'owner_status_demoted'),
+    status: t(ownerLang, leftGroup ? 'owner_status_left' : 'owner_status_demoted'),
     admins: formatAdminsList(admins)
   });
-
-  await tgCall('sendMessage', {
-    chat_id: ADMIN_CHAT_ID,
-    text,
-    parse_mode: 'HTML',
-    reply_markup: {
-      inline_keyboard: [
-        [
-          { text: t('fr', 'keep_running'), callback_data: `adminchk:keep:${chatId}` },
-          { text: t('fr', 'stop_group'), callback_data: `adminchk:stop:${chatId}` }
-        ]
+  const replyMarkup = {
+    inline_keyboard: [
+      [
+        { text: t(ownerLang, 'keep_running'), callback_data: `adminchk:keep:${chatId}` },
+        { text: t(ownerLang, 'stop_group'), callback_data: `adminchk:stop:${chatId}` }
       ]
+    ]
+  };
+
+  try {
+    await tgCall('sendMessage', {
+      chat_id: recipientId,
+      text,
+      parse_mode: 'HTML',
+      reply_markup: replyMarkup
+    });
+    console.log(
+      `DM de décision envoyé au propriétaire de ${target.title || chatId}.`
+    );
+  } catch (err) {
+    console.warn(
+      `DM au propriétaire de ${target.title || chatId} impossible : ` +
+        `${err?.response?.data?.description || err.message}`
+    );
+    if (ADMIN_CHAT_ID && String(ADMIN_CHAT_ID) !== recipientId) {
+      try {
+        await tgCall('sendMessage', {
+          chat_id: ADMIN_CHAT_ID,
+          text,
+          parse_mode: 'HTML',
+          reply_markup: replyMarkup
+        });
+        console.log('DM de décision envoyé au développeur (secours).');
+      } catch (fallbackErr) {
+        console.warn(
+          'DM de secours au développeur impossible : ' +
+            `${fallbackErr?.response?.data?.description || fallbackErr.message}`
+        );
+      }
     }
-  });
+  }
 }
 
 // Avant tout envoi, on ne garde que les groupes dont le propriétaire approuvé
