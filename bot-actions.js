@@ -954,7 +954,7 @@ ${JSON.stringify(payload, null, 2)}
 Pour CHAQUE annonce, tu dois produire une fiche claire destinée UNIQUEMENT aux étudiants du groupe ${targetGroup}.
 
 RÈGLES DE CONTENU :
-1. Le contenu fourni est déjà limité au groupe ${targetGroup}. Vérifie quand même qu'il concerne bien ce groupe et la section ${targetSection} ; sinon "is_relevant" = false.
+1. Le contenu fourni est déjà limité au groupe ${targetGroup}. Vérifie quand même qu'il concerne bien ce groupe et la section ${targetSection} ; sinon "is_relevant" = false. En cas de doute, garde "is_relevant" = true dès que le texte mentionne la promotion ${cfg.annee} ou le groupe ${targetGroup}.
 2. "titre" : un titre court et clair (maximum 90 caractères), rédigé en ${langLabel}. Traduis le titre s'il est dans une autre langue.
 3. "ai_message" est un RÉSUMÉ CLAIR et FIDÈLE, pas une copie mot pour mot. Reformule en 1 à 4 phrases ou puces courtes, en ${langLabel}. Si l'annonce est dans une autre langue, TRADUIS-LA fidèlement en ${langLabel}. Garde les noms propres, les noms de matières et les numéros de salle tels quels.
 4. Garde tous les faits utiles : matière, type d'épreuve ou d'activité, date, heure, salle, consignes, documents à apporter, date limite.
@@ -1108,7 +1108,11 @@ function buildVariantFromAI(item, cfg, ai) {
   const scopedText = scopedAnnouncementText(item, cfg);
   const scopedItem = { ...item, body: scopedText };
   const deterministicEvent = extractGroupEventDateTime(item, cfg);
-  let isRelevant = ai?.is_relevant !== false;
+  // Le filtre déterministe a déjà validé le groupe/section : on ne laisse pas
+  // l'IA rejeter une annonce qu'il a jugée pertinente (faux négatif fréquent
+  // sur les textes courts ou en arabe).
+  let isRelevant =
+    ai?.is_relevant !== false || isAnnouncementRelevant(item, cfg);
   const eventAt = deterministicEvent || toStoredEventAt(ai?.event_at);
   if (eventAt && isEventPassed(eventAt)) isRelevant = false;
 
@@ -1183,21 +1187,18 @@ async function ensureVariantsForConfig(cfg, baseItems) {
     isAnnouncementRelevant(item, cfg)
   );
   const targetLang = normalizeLang(cfg.lang || LANG);
-  // Une variante de secours (IA indisponible) est retentée lors d'un scan
-  // manuel /depinfoski, sans refaire tourner l'IA à chaque scan horaire. Une
-  // variante d'une autre langue (ou sans titre IA) est régénérée une fois pour
-  // que la traduction et le titre suivent la langue du groupe.
+  // Une variante de secours (IA indisponible) ou une annonce que l'IA avait
+  // jugée « non pertinente » alors que le filtre déterministe la retient est
+  // retentée lors d'un scan manuel /depinfoski. On ne refait pas tourner l'IA
+  // à chaque scan horaire. Une variante d'une autre langue (ou sans titre IA)
+  // est régénérée une fois pour que la traduction et le titre suivent la
+  // langue du groupe.
   const missing = candidates.filter((item) => {
     const row = existingByHash.get(item.hash);
     if (!row) return true;
     if (normalizeLang(row.lang || 'fr') !== targetLang) return true;
-    if (
-      Number(row.is_relevant) === 1 &&
-      row.source !== 'fallback' &&
-      !row.ai_title
-    ) {
-      return true;
-    }
+    if (Number(row.is_relevant) === 0) return MODE === 'scrape';
+    if (row.source !== 'fallback' && !row.ai_title) return true;
     return row.source === 'fallback' && MODE === 'scrape';
   });
 
