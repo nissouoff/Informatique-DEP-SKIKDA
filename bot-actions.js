@@ -1290,6 +1290,7 @@ async function syncAndSendForTargets(targetList) {
   if (targetList.length === 0) return null;
 
   let totalSent = 0;
+  const sentItems = [];
 
   // 1) Un seul scrape par année, puis stockage de l'annonce de base.
   const byAnnee = new Map();
@@ -1408,6 +1409,10 @@ async function syncAndSendForTargets(targetList) {
       // nouvel identifiant pour ne jamais renvoyer l'annonce.
       const chatId = String(payload.chat_id);
       target.chat_id = chatId;
+      sentItems.push({
+        chat_id: chatId,
+        title: cleanAiTitle(ad.ai_title || ad.title || ad.id || '')
+      });
       await db.execute({
         sql: `INSERT OR REPLACE INTO deliveries
               (announcement_id, chat_id, message_id, pinned, reminded)
@@ -1446,7 +1451,7 @@ async function syncAndSendForTargets(targetList) {
   }
 
   await managePinnedMessages();
-  return totalSent;
+  return { total: totalSent, items: sentItems };
 }
 // Épingle : on retire les messages importants une fois l'événement passé,
 // et on envoie un rappel avant l'événement (une seule fois). Les événements
@@ -2138,6 +2143,37 @@ async function applyAdminDecision() {
   console.log(`Demande #${REQUEST_ID} : ${status}, notification envoyée.`);
 }
 
+// Récapitulatif de scan lisible : nombre d'annonces + leurs titres. Envoyé
+// dans le groupe seulement quand au moins une annonce vient d'être envoyée.
+async function sendScanRecap(target, items) {
+  if (!items || items.length === 0) return;
+  const lang = normalizeLang(target.lang || LANG);
+  const titles = items
+    .map((item) => String(item.title || '').trim())
+    .filter(Boolean)
+    .map((title) => `• <b>${escapeHtml(title)}</b>`)
+    .join('\n');
+  const text = t(lang, 'scan_done_sent', {
+    count: String(items.length),
+    year: target.annee,
+    groupe: target.groupe,
+    titles: titles || '—'
+  });
+  try {
+    await tgCall('sendMessage', {
+      chat_id: String(target.chat_id),
+      text,
+      parse_mode: 'HTML',
+      disable_web_page_preview: true
+    });
+  } catch (err) {
+    console.log(
+      `Récapitulatif de scan impossible dans ${target.title || target.chat_id} : ` +
+        `${err?.response?.data?.description || err.message}`
+    );
+  }
+}
+
 async function scrapeForChat() {
   if (!CHAT_ID) return;
   const found = await db.execute({
@@ -2159,38 +2195,17 @@ async function scrapeForChat() {
     : null;
   if (String(owner?.rows[0]?.status || '') !== 'approved') return;
 
-  const sent = await syncAndSendForTargets([target]);
+  const result = await syncAndSendForTargets([target]);
 
-  // Le groupe ne reçoit plus de message « analyse terminée » : quand il n'y a
-  // rien de nouveau, le bot doit rester silencieux. Le récapitulatif sert
-  // uniquement de diagnostic, en message privé au développeur.
-  if (typeof sent === 'number' && ADMIN_CHAT_ID) {
-    const text =
-      sent > 0
-        ? t(LANG, 'scan_done_sent', {
-            count: String(sent),
-            year: target.annee,
-            groupe: target.groupe
-          })
-        : t(LANG, 'scan_done_none', {
-            year: target.annee,
-            groupe: target.groupe
-          });
-    await tgCall('sendMessage', {
-      chat_id: String(ADMIN_CHAT_ID),
-      text,
-      parse_mode: 'HTML'
-    }).catch((err) => {
-      console.log(
-        `Message de fin de scan impossible pour l'admin : ` +
-          `${err?.response?.data?.description || err.message}`
-      );
-    });
+  // Récapitulatif clair, dans le groupe, uniquement si des annonces ont été
+  // envoyées. Sans nouveauté, le bot reste totalement silencieux.
+  if (result && result.items.length) {
+    await sendScanRecap(target, result.items);
   }
 
   console.log(
     `Scraping terminé pour ${target.title || CHAT_ID}` +
-      (typeof sent === 'number' ? ` (${sent} envoyée(s)).` : '.')
+      (result ? ` (${result.total} envoyée(s)).` : '.')
   );
 }
 
@@ -2200,7 +2215,22 @@ async function scheduledRun() {
     JOIN users u ON u.user_id = tg.owner_user_id
     WHERE tg.active = 1 AND tg.bot_admin = 1 AND u.status = 'approved'
   `);
-  await syncAndSendForTargets(found.rows);
+  const result = await syncAndSendForTargets(found.rows);
+
+  // Récapitulatif clair par groupe, uniquement là où des annonces viennent
+  // d'être envoyées. Aucun message s'il n'y a rien de nouveau.
+  if (result && result.items.length) {
+    const byChat = new Map();
+    for (const item of result.items) {
+      if (!byChat.has(item.chat_id)) byChat.set(item.chat_id, []);
+      byChat.get(item.chat_id).push(item);
+    }
+    for (const target of found.rows) {
+      const items = byChat.get(String(target.chat_id));
+      if (items && items.length) await sendScanRecap(target, items);
+    }
+  }
+
   console.log(`Scraping planifié terminé (${found.rows.length} groupe(s)).`);
 }
 
