@@ -34,6 +34,8 @@ await ensureColumn('targets', 'bot_admin', 'INTEGER DEFAULT 1');
 await ensureColumn('announcements', 'is_important', 'INTEGER DEFAULT 0');
 await ensureColumn('announcements', 'event_at', 'TEXT');
 await ensureColumn('announcements', 'download_url', 'TEXT');
+await ensureColumn('announcement_variants', 'ai_title', 'TEXT');
+await ensureColumn('announcement_variants', 'lang', "TEXT DEFAULT 'fr'");
 await ensureColumn('deliveries', 'message_id', 'INTEGER');
 await ensureColumn('deliveries', 'pinned', 'INTEGER DEFAULT 0');
 await ensureColumn('deliveries', 'reminded', 'INTEGER DEFAULT 0');

@@ -77,7 +77,9 @@ const SCHEMA_STATEMENTS = [
     annee TEXT NOT NULL,
     section TEXT NOT NULL DEFAULT '1',
     groupe TEXT NOT NULL DEFAULT '4',
+    ai_title TEXT,
     ai_message TEXT,
+    lang TEXT DEFAULT 'fr',
     is_relevant INTEGER DEFAULT 0,
     is_important INTEGER DEFAULT 0,
     event_at TEXT,
@@ -154,6 +156,8 @@ async function getDb(env) {
     await ensureColumn('announcements', 'is_important', 'INTEGER DEFAULT 0');
     await ensureColumn('announcements', 'event_at', 'TEXT');
     await ensureColumn('announcements', 'download_url', 'TEXT');
+    await ensureColumn('announcement_variants', 'ai_title', 'TEXT');
+    await ensureColumn('announcement_variants', 'lang', "TEXT DEFAULT 'fr'");
     await ensureColumn('deliveries', 'message_id', 'INTEGER');
     await ensureColumn('deliveries', 'pinned', 'INTEGER DEFAULT 0');
     await ensureColumn('deliveries', 'reminded', 'INTEGER DEFAULT 0');

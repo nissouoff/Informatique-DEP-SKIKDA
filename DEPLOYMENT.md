@@ -82,13 +82,15 @@ Avant chaque envoi (scan horaire ou `/depinfoski`), le bot vérifie que l'utilis
 
 ### Résumé IA et variantes par groupe
 
-Chaque annonce est lue par l'IA, qui la **reformule en un résumé clair et fidèle** (elle n'est plus recopiée mot pour mot) dans sa langue d'origine. Le bot conserve les faits utiles (matière, type d'épreuve, date, heure, salle, consignes) et supprime les liens, l'auteur et les en-têtes.
+Chaque annonce est lue par l'IA, qui la **reformule en un résumé clair et fidèle** (elle n'est plus recopiée mot pour mot) **dans la langue du groupe destinataire**. Le bot conserve les faits utiles (matière, type d'épreuve, date, heure, salle, consignes) et supprime les liens, l'auteur et les en-têtes. Le titre est lui aussi traduit quand l'annonce est dans une autre langue.
 
 Quand une annonce cite plusieurs groupes (ex. une micro-interrogation avec `Groupe 1`, `Groupe 2`, `Groupe 3`, `Groupe 4`), le bot génère **un résumé différent par groupe** dans la table `announcement_variants` (clé `hash + section + groupe`) :
 
 - chaque groupe ne reçoit **que sa ligne** (sa date, son heure, sa salle) ;
 - un groupe non cité par l'annonce ne la reçoit pas ;
 - la date d'épinglage/rappel est celle du groupe concerné, pas celle d'un autre groupe.
+
+Si l'annonce ne donne **aucune heure**, la date est stockée sans heure (`AAAA-MM-JJ`) : le rappel est envoyé la veille au soir et n'affiche jamais un faux `00:00`. Aucun rappel n'est envoyé pour une annonce qui **annule ou reporte** un événement. L'annonce reste épinglée jusqu'à la fin de la journée concernée.
 
 L'annonce de base reste stockée une fois dans `announcements` (contexte de `/askdepinfo`), et les résumés par groupe dans `announcement_variants`. Si l'IA est momentanément indisponible, un secours déterministe limite le texte au groupe ciblé (jamais le texte complet d'une annonce multi-groupes) et sera retenté au prochain `/depinfoski`.
 
@@ -137,7 +139,7 @@ Envoie `/start` au bot : le message de bienvenue et les boutons arrivent immédi
 Choisis une promotion, envoie le numéro de groupe : la demande part à l'admin via le workflow.
 Quand l'admin clique sur ✅, le workflow déclenche l'acceptation et le message à l'utilisateur.
 `/config` (utilisateur accepté) permet de soumettre une nouvelle promotion/groupe. Le bot s'arrête partout jusqu'à acceptation du changement par l'admin.
-`/depinfoski` dans un groupe où le bot est admin lance le scraping immédiatement, puis le workflow rescane le site toutes les heures. Seuls les administrateurs du groupe peuvent l'utiliser ; si le bot est déjà en marche, il le signale. À la fin du scan manuel, le bot poste un message récapitulatif (« analyse terminée : N annonce(s) envoyée(s) » ou « aucune nouvelle annonce pertinente »), pour qu'un scan sans résultat ne soit pas confondu avec un scan qui ne démarre pas. `/stopdepinfo` (admin du groupe uniquement) l'arrête dans ce groupe et affiche « DEP INFO SKI HORS SERVICE ». Pour que les annonces importantes soient épinglées, le bot doit aussi avoir le droit **« épingler des messages »** dans les droits d'administrateur du groupe.
+`/depinfoski` dans un groupe où le bot est admin lance le scraping immédiatement, puis le workflow rescane le site toutes les heures. Seuls les administrateurs du groupe peuvent l'utiliser ; si le bot est déjà en marche, il le signale. Le groupe ne reçoit **aucun** message de fin de scan : s'il n'y a rien de nouveau, le bot reste silencieux. Le récapitulatif technique (« N annonce(s) envoyée(s) » / « aucune nouvelle annonce ») part uniquement en message privé au développeur (`ADMIN_CHAT_ID`). `/stopdepinfo` (admin du groupe uniquement) l'arrête dans ce groupe et affiche « DEP INFO SKI HORS SERVICE ». Pour que les annonces importantes soient épinglées, le bot doit aussi avoir le droit **« épingler des messages »** dans les droits d'administrateur du groupe.
 
 > Dans un groupe, quand on choisit une commande dans la liste Telegram, le client ajoute automatiquement le nom du bot : `/depinfoski@depinfoski_bot`. C'est le comportement normal de Telegram (pour router la commande vers le bon bot) et le bot accepte les deux formes. On peut aussi taper la commande à la main pour qu'elle parte sans suffixe.
 

@@ -110,6 +110,10 @@ const DICT = {
       '⏰ <b>Rappel — l\'événement approche !</b>\n' +
       '{title}\n📅 {when}\n\n' +
       'Plus que quelques heures avant le début.',
+    reminder_date_only:
+      '⏰ <b>Rappel — c\'est bientôt !</b>\n' +
+      '{title}\n📅 {when}\n\n' +
+      'L\'événement est prévu demain (aucune heure précisée dans l\'annonce).',
     download_button: '📎 Télécharger',
     badge_info: '📢 INFO',
     badge_important: '⚠️ IMPORTANT',
@@ -276,6 +280,10 @@ const DICT = {
       '⏰ <b>Reminder — the event is coming!</b>\n' +
       '{title}\n📅 {when}\n\n' +
       'Less than a few hours left before it starts.',
+    reminder_date_only:
+      '⏰ <b>Reminder — it is soon!</b>\n' +
+      '{title}\n📅 {when}\n\n' +
+      'The event is planned for tomorrow (no time given in the announcement).',
     download_button: '📎 Download',
     badge_info: '📢 INFO',
     badge_important: '⚠️ IMPORTANT',
@@ -442,6 +450,10 @@ const DICT = {
       '⏰ <b>تذكير — الحدث يقترب!</b>\n' +
       '{title}\n📅 {when}\n\n' +
       'لم يتبقَّ سوى ساعات قليلة قبل البداية.',
+    reminder_date_only:
+      '⏰ <b>تذكير — الموعد قريب!</b>\n' +
+      '{title}\n📅 {when}\n\n' +
+      'الحدث مبرمج غداً (لم يُذكر أي توقيت في الإعلان).',
     download_button: '📎 تحميل',
     badge_info: '📢 إعلان',
     badge_important: '⚠️ مهم',

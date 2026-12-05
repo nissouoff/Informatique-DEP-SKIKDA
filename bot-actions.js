@@ -134,6 +134,8 @@ async function ensureSchema() {
   await ensureColumn('announcements', 'is_important', 'INTEGER DEFAULT 0');
   await ensureColumn('announcements', 'event_at', 'TEXT');
   await ensureColumn('announcements', 'download_url', 'TEXT');
+  await ensureColumn('announcement_variants', 'ai_title', 'TEXT');
+  await ensureColumn('announcement_variants', 'lang', "TEXT DEFAULT 'fr'");
   await ensureColumn('deliveries', 'message_id', 'INTEGER');
   await ensureColumn('deliveries', 'pinned', 'INTEGER DEFAULT 0');
   await ensureColumn('deliveries', 'reminded', 'INTEGER DEFAULT 0');
@@ -466,7 +468,9 @@ function scopedAnnouncementText(item, cfg) {
   return [...commonSegments, ...targetSegments].join('\n');
 }
 
-// Date/heure de l'événement à partir d'un texte donné.
+// Date/heure de l'événement à partir d'un texte donné. Si l'heure n'est pas
+// explicitement indiquée, on renvoie uniquement la date (AAAA-MM-JJ) : afficher
+// « 00:00 » ferait croire à un horaire qui n'existe pas.
 function eventDateTimeFromText(text) {
   const { dates } = extractEventDates(text);
   const today = startOfToday();
@@ -479,22 +483,26 @@ function eventDateTimeFromText(text) {
   const timeMatch = normalized.match(
     /(\d{1,2})\s*(?:h\s*:?\s*(\d{2})?|heures?\s*(\d{2})?|:(\d{2}))/i
   );
-  let hours = 12;
+  let hours = null;
   let minutes = 0;
   if (timeMatch) {
     hours = Number(timeMatch[1]);
     minutes = Number(timeMatch[2] || timeMatch[3] || timeMatch[4] || 0);
     if (hours > 23 || minutes > 59) {
-      hours = 12;
+      hours = null;
       minutes = 0;
     }
   }
 
   const date = upcoming[0];
+  const y = date.getUTCFullYear();
+  const mo = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(date.getUTCDate()).padStart(2, '0');
+  if (hours === null) {
+    return `${y}-${mo}-${d}`;
+  }
   // 14h local = 13h UTC (l'Algérie est en UTC+1, sans heure d'été).
-  const event = new Date(
-    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), hours - 1, minutes)
-  );
+  const event = new Date(Date.UTC(y, date.getUTCMonth(), date.getUTCDate(), hours - 1, minutes));
   return event.toISOString();
 }
 
@@ -521,18 +529,50 @@ function extractGroupEventDateTime(item, cfg) {
 }
 
 
+// Vrai si la valeur ne contient qu'une date, ou une date à minuit (l'IA
+// renvoie souvent « AAAA-MM-JJT00:00 » alors que l'heure n'était pas indiquée).
+function eventAtIsDateOnly(value) {
+  const text = String(value || '').trim();
+  if (!text) return false;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return true;
+  return /^\d{4}-\d{2}-\d{2}[T ]00:00(?::00(?:\.\d+)?)?$/.test(text);
+}
+
 // Normalise la date d'événement : l'IA renvoie souvent une heure locale
 // algérienne sans fuseau (ex. 2026-12-02T08:00). On la convertit en UTC pour
 // que l'épinglage, le rappel et le désépinglage tombent à la bonne heure.
 function normalizeEventAt(value) {
   if (!value) return null;
   const text = String(value).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    const date = new Date(`${text}T00:00:00+01:00`);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+  }
   if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?$/.test(text)) {
     const date = new Date(`${text.replace(' ', 'T')}+01:00`);
     return Number.isFinite(date.getTime()) ? date.toISOString() : null;
   }
   const date = new Date(text);
   return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
+
+// Valeur à stocker : on conserve la date seule quand l'heure n'est pas connue.
+function toStoredEventAt(value) {
+  if (!value) return null;
+  const text = String(value).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
+  const midnight = text.match(/^(\d{4}-\d{2}-\d{2})[T ]00:00(?::00(?:\.\d+)?)?$/);
+  if (midnight) return midnight[1];
+  return normalizeEventAt(text);
+}
+
+// Un événement sans heure dure toute la journée : il n'est « passé » qu'à la
+// fin de cette journée, pas à minuit au début.
+function eventEndTime(value) {
+  const normalized = normalizeEventAt(value);
+  if (!normalized) return NaN;
+  const start = new Date(normalized).getTime();
+  return eventAtIsDateOnly(value) ? start + 24 * 60 * 60 * 1000 : start;
 }
 
 // Une annonce est "importante" : interro/examen, changement de salle,
@@ -553,6 +593,15 @@ function isImportantAnnouncement(item, ai = {}) {
   ];
   const byKeyword = patterns.some((re) => re.test(text));
   return byKeyword || ai.is_important === true || Number(ai.priority_score) >= 90;
+}
+
+// Une annonce qui annule, reporte ou reprogramme un événement ne doit pas
+// déclencher un rappel « l'événement approche » : c'est trompeur.
+function isCancelledEvent(text) {
+  const normalized = normalizeText(text).toLowerCase();
+  return /(?:annul\w*|cancel\w*|supprim\w*|report[ée]\w*|postpon\w*|décal\w*|decal\w*|reschedul\w*)|مؤجل|إلغاء|الغاء/.test(
+    normalized
+  );
 }
 
 function escapeHtml(value) {
@@ -598,6 +647,17 @@ function cleanAiMessage(text) {
     .trim();
 }
 
+function cleanAiTitle(value) {
+  return String(value || '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 160);
+}
+
 function announcementBadge(ad, lang) {
   const score = Number(ad.priority_score) || 50;
   if (Number(ad.is_important) === 1) {
@@ -607,11 +667,11 @@ function announcementBadge(ad, lang) {
 }
 
 // Message final : badge + titre + corps généré par l'IA + auteur, avec les
-// libellés du bot dans la langue de la cible (le contenu de l'annonce reste
-// dans sa langue d'origine).
+// libellés du bot dans la langue de la cible. Le titre et le résumé sont eux
+// aussi dans la langue de la cible quand l'IA a pu les produire.
 function formatAnnouncementMessage(ad, lang) {
   const targetLang = normalizeLang(lang || LANG);
-  const title = String(ad.title || '').replace(/\s+/g, ' ').trim();
+  const title = String(ad.ai_title || ad.title || '').replace(/\s+/g, ' ').trim();
   const body = cleanAiMessage(ad.ai_message);
   const badge = announcementBadge(ad, targetLang);
   const header = title ? `${badge} <b>${escapeHtml(title)}</b>` : badge;
@@ -834,9 +894,8 @@ function extractJsonArray(rawText) {
 const AI_BATCH_SIZE = 8;
 
 function summarizePriority(eventAt) {
-  const normalized = normalizeEventAt(eventAt);
-  if (!normalized) return 55;
-  const diff = new Date(normalized).getTime() - Date.now();
+  if (!eventAt) return 55;
+  const diff = eventEndTime(eventAt) - Date.now();
   if (!Number.isFinite(diff) || diff <= 0) return 40;
   if (diff <= 48 * 60 * 60 * 1000) return 95;
   if (diff <= 7 * 24 * 60 * 60 * 1000) return 80;
@@ -855,15 +914,14 @@ function buildFallbackVariant(item, cfg) {
   const scopedText = scopedAnnouncementText(item, cfg);
   const scopedItem = { ...item, body: scopedText };
   const eventAt = extractGroupEventDateTime(item, cfg);
-  const expired =
-    eventAt && new Date(eventAt).getTime() <= Date.now() ? true : false;
-  const relevant = !expired && isAnnouncementRelevant(item, cfg);
+  const relevant = !isEventPassed(eventAt) && isAnnouncementRelevant(item, cfg);
   const important =
     relevant && isImportantAnnouncement(scopedItem, { is_important: false });
   const priority = relevant ? summarizePriority(eventAt) : 0;
   return {
     is_relevant: relevant ? 1 : 0,
     is_important: important ? 1 : 0,
+    ai_title: '',
     event_at: eventAt,
     priority_score: priority,
     badge_urgence: badgeForPriority(priority, important),
@@ -875,6 +933,8 @@ function buildFallbackVariant(item, cfg) {
 function buildSummaryPrompt(batch, cfg, todayStr) {
   const targetGroup = cfg.groupe || '4';
   const targetSection = cfg.section || '1';
+  const targetLang = normalizeLang(cfg.lang || LANG);
+  const langLabel = { fr: 'français', en: 'anglais', ar: 'arabe' }[targetLang] || 'français';
   const payload = batch.map((item) => ({
     hash: item.hash,
     titre: item.title,
@@ -886,7 +946,7 @@ function buildSummaryPrompt(batch, cfg, todayStr) {
   return `
 Tu es le bot officiel du Département d'Informatique de Skikda.
 Date d'aujourd'hui : ${todayStr}.
-Destinataire : Année = ${cfg.annee}, Section = ${targetSection}, Groupe = ${targetGroup}.
+Destinataire : Année = ${cfg.annee}, Section = ${targetSection}, Groupe = ${targetGroup}, Langue = ${langLabel}.
 
 Annonces à traiter :
 ${JSON.stringify(payload, null, 2)}
@@ -895,21 +955,22 @@ Pour CHAQUE annonce, tu dois produire une fiche claire destinée UNIQUEMENT aux 
 
 RÈGLES DE CONTENU :
 1. Le contenu fourni est déjà limité au groupe ${targetGroup}. Vérifie quand même qu'il concerne bien ce groupe et la section ${targetSection} ; sinon "is_relevant" = false.
-2. "ai_message" est un RÉSUMÉ CLAIR et FIDÈLE, pas une copie mot pour mot. Reformule en 1 à 4 phrases ou puces courtes, dans la langue d'origine de l'annonce (français, arabe ou anglais) : NE TRADUIS PAS.
-3. Garde tous les faits utiles : matière, type d'épreuve ou d'activité, date, heure, salle, consignes, documents à apporter, date limite.
-4. Ne mentionne QUE le groupe ${targetGroup}. Si l'annonce cite plusieurs groupes, ne garde que la date, l'heure et la salle de ${targetGroup} ; n'écris aucun autre numéro de groupe, aucune autre salle, aucune autre heure.
-5. N'invente RIEN : pas de date, pas d'heure, pas de salle, pas de consigne absente du texte. Si une information manque, ne l'ajoute pas.
-6. Supprime les en-têtes génériques (« 📢 Annonce », « 📢 إعلان »...), le nom de l'auteur, les liens, « Voir l'annonce », les URL et les horodatages ISO.
-7. Utilise de VRAIES lignes (pas les caractères backslash-n) et uniquement les balises Telegram <b>, <i>, <code>. Pas de Markdown.
-8. "event_at" : date et heure de l'événement DU GROUPE ${targetGroup}, au format "AAAA-MM-JJTHH:mm" (heure locale algérienne, sans fuseau). Mets null s'il n'y a pas de date.
-9. "is_important" : true pour une interrogation, un examen, un contrôle, un ajout d'heure ou de séance, une absence de professeur, un changement de salle, un report ou une annulation. false pour une information calme.
-10. "priority_score" : 90-100 si l'événement est dans les 48h, 70-89 cette semaine, 40-69 sinon, 0 si non pertinent.
-11. "badge_urgence" : "🚨 URGENT" si score >= 90 et important, "⚠️ IMPORTANT" si important, sinon "📢 INFO".
+2. "titre" : un titre court et clair (maximum 90 caractères), rédigé en ${langLabel}. Traduis le titre s'il est dans une autre langue.
+3. "ai_message" est un RÉSUMÉ CLAIR et FIDÈLE, pas une copie mot pour mot. Reformule en 1 à 4 phrases ou puces courtes, en ${langLabel}. Si l'annonce est dans une autre langue, TRADUIS-LA fidèlement en ${langLabel}. Garde les noms propres, les noms de matières et les numéros de salle tels quels.
+4. Garde tous les faits utiles : matière, type d'épreuve ou d'activité, date, heure, salle, consignes, documents à apporter, date limite.
+5. Ne mentionne QUE le groupe ${targetGroup}. Si l'annonce cite plusieurs groupes, ne garde que la date, l'heure et la salle de ${targetGroup} ; n'écris aucun autre numéro de groupe, aucune autre salle, aucune autre heure.
+6. N'invente RIEN : pas de date, pas d'heure, pas de salle, pas de consigne absente du texte. Si une information manque, ne l'ajoute pas.
+7. Supprime les en-têtes génériques (« 📢 Annonce », « 📢 إعلان »...), le nom de l'auteur, les liens, « Voir l'annonce », les URL et les horodatages ISO.
+8. Utilise de VRAIES lignes (pas les caractères backslash-n) et uniquement les balises Telegram <b>, <i>, <code>. Pas de Markdown.
+9. "event_at" : date et heure de l'événement DU GROUPE ${targetGroup}, au format "AAAA-MM-JJTHH:mm" (heure locale algérienne, sans fuseau). Si l'heure n'est PAS explicitement indiquée, mets UNIQUEMENT la date au format "AAAA-MM-JJ" (jamais "T00:00"). Mets null s'il n'y a pas de date.
+10. "is_important" : true pour une interrogation, un examen, un contrôle, un ajout d'heure ou de séance, une absence de professeur, un changement de salle, un report ou une annulation. false pour une information calme.
+11. "priority_score" : 90-100 si l'événement est dans les 48h, 70-89 cette semaine, 40-69 sinon, 0 si non pertinent.
+12. "badge_urgence" : "🚨 URGENT" si score >= 90 et important, "⚠️ IMPORTANT" si important, sinon "📢 INFO".
 
-Si l'annonce n'apporte aucune information exploitable pour le groupe ${targetGroup}, mets "is_relevant" = false et "ai_message" = "".
+Si l'annonce n'apporte aucune information exploitable pour le groupe ${targetGroup}, mets "is_relevant" = false, "titre" = "" et "ai_message" = "".
 
 Réponds UNIQUEMENT avec un tableau JSON, avec EXACTEMENT une entrée par annonce reçue et son "hash" :
-[{"hash":"...","is_relevant":true,"is_important":true,"event_at":"2026-12-06T14:00","priority_score":95,"badge_urgence":"🚨 URGENT","ai_message":"..."}]
+[{"hash":"...","is_relevant":true,"is_important":true,"titre":"...","event_at":"2026-12-06T14:00","priority_score":95,"badge_urgence":"🚨 URGENT","ai_message":"..."}]
 `;
 }
 
@@ -1004,11 +1065,13 @@ async function saveVariant(item, cfg, variant) {
   await db.execute({
     sql: `
       INSERT INTO announcement_variants
-        (hash, annee, section, groupe, ai_message, is_relevant, is_important,
-         event_at, priority_score, badge_urgence, source, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        (hash, annee, section, groupe, ai_title, ai_message, lang, is_relevant,
+         is_important, event_at, priority_score, badge_urgence, source, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
       ON CONFLICT(hash, section, groupe) DO UPDATE SET
+        ai_title = excluded.ai_title,
         ai_message = excluded.ai_message,
+        lang = excluded.lang,
         is_relevant = excluded.is_relevant,
         is_important = excluded.is_important,
         event_at = excluded.event_at,
@@ -1022,7 +1085,9 @@ async function saveVariant(item, cfg, variant) {
       String(cfg.annee),
       String(cfg.section || '1'),
       String(cfg.groupe || '4'),
+      variant.ai_title || '',
       variant.ai_message || '',
+      normalizeLang(cfg.lang || LANG),
       Number(variant.is_relevant) ? 1 : 0,
       Number(variant.is_important) ? 1 : 0,
       variant.event_at || null,
@@ -1034,9 +1099,9 @@ async function saveVariant(item, cfg, variant) {
 }
 
 function isEventPassed(value) {
-  const normalized = normalizeEventAt(value);
-  if (!normalized) return false;
-  return new Date(normalized).getTime() <= Date.now();
+  const end = eventEndTime(value);
+  if (!Number.isFinite(end)) return false;
+  return end <= Date.now();
 }
 
 function buildVariantFromAI(item, cfg, ai) {
@@ -1044,14 +1109,15 @@ function buildVariantFromAI(item, cfg, ai) {
   const scopedItem = { ...item, body: scopedText };
   const deterministicEvent = extractGroupEventDateTime(item, cfg);
   let isRelevant = ai?.is_relevant !== false;
-  const eventAt = deterministicEvent || normalizeEventAt(ai?.event_at);
-  if (eventAt && new Date(eventAt).getTime() <= Date.now()) isRelevant = false;
+  const eventAt = deterministicEvent || toStoredEventAt(ai?.event_at);
+  if (eventAt && isEventPassed(eventAt)) isRelevant = false;
 
   const hadAiSummary = Boolean(cleanAiMessage(ai?.ai_message || ''));
   let aiMessage = cleanAiMessage(ai?.ai_message || '');
   if (isRelevant && !aiMessage) {
     aiMessage = cleanAiMessage(escapeHtml(scopedText));
   }
+  const aiTitle = isRelevant ? cleanAiTitle(ai?.titre || '') : '';
 
   const important =
     isRelevant &&
@@ -1065,6 +1131,7 @@ function buildVariantFromAI(item, cfg, ai) {
   return {
     is_relevant: isRelevant ? 1 : 0,
     is_important: important ? 1 : 0,
+    ai_title: aiTitle,
     event_at: isRelevant ? eventAt : null,
     priority_score: priority,
     badge_urgence:
@@ -1079,7 +1146,7 @@ function buildVariantFromAI(item, cfg, ai) {
 // Journal lisible dans un scan manuel (/depinfoski) : on voit ce que l'IA a
 // réellement résumé pour le groupe, sans exposer tout le texte dans les logs.
 function logVariantPreview(item, cfg, variant) {
-  const title = String(item.title || item.hash || '')
+  const title = String(variant.ai_title || item.title || item.hash || '')
     .replace(/\s+/g, ' ')
     .slice(0, 70);
   const state = Number(variant.is_relevant) === 1 ? 'pertinent' : 'non pertinent';
@@ -1087,7 +1154,8 @@ function logVariantPreview(item, cfg, variant) {
     .replace(/\n+/g, ' | ')
     .slice(0, 220);
   console.log(
-    `  IA [${cfg.annee}/G${cfg.groupe || '4'}] "${title}" -> ${state}` +
+    `  IA [${cfg.annee}/G${cfg.groupe || '4'}/${normalizeLang(cfg.lang || LANG)}] ` +
+      `"${title}" -> ${state}` +
       (variant.source === 'fallback' ? ' (secours)' : '') +
       (summary ? ` : ${summary}` : '')
   );
@@ -1098,7 +1166,8 @@ function logVariantPreview(item, cfg, variant) {
 // ne reçoit que la ligne du groupe 4.
 async function ensureVariantsForConfig(cfg, baseItems) {
   const existing = await db.execute({
-    sql: `SELECT hash, source, is_relevant, ai_message FROM announcement_variants
+    sql: `SELECT hash, source, is_relevant, ai_title, ai_message, lang
+          FROM announcement_variants
           WHERE annee = ? AND section = ? AND groupe = ?`,
     args: [
       String(cfg.annee),
@@ -1106,7 +1175,6 @@ async function ensureVariantsForConfig(cfg, baseItems) {
       String(cfg.groupe || '4')
     ]
   });
-  const known = new Map(existing.rows.map((row) => [row.hash, row.source]));
   const existingByHash = new Map(
     existing.rows.map((row) => [row.hash, row])
   );
@@ -1114,11 +1182,23 @@ async function ensureVariantsForConfig(cfg, baseItems) {
   const candidates = baseItems.filter((item) =>
     isAnnouncementRelevant(item, cfg)
   );
+  const targetLang = normalizeLang(cfg.lang || LANG);
   // Une variante de secours (IA indisponible) est retentée lors d'un scan
-  // manuel /depinfoski, sans refaire tourner l'IA à chaque scan horaire.
+  // manuel /depinfoski, sans refaire tourner l'IA à chaque scan horaire. Une
+  // variante d'une autre langue (ou sans titre IA) est régénérée une fois pour
+  // que la traduction et le titre suivent la langue du groupe.
   const missing = candidates.filter((item) => {
-    if (!known.has(item.hash)) return true;
-    return known.get(item.hash) === 'fallback' && MODE === 'scrape';
+    const row = existingByHash.get(item.hash);
+    if (!row) return true;
+    if (normalizeLang(row.lang || 'fr') !== targetLang) return true;
+    if (
+      Number(row.is_relevant) === 1 &&
+      row.source !== 'fallback' &&
+      !row.ai_title
+    ) {
+      return true;
+    }
+    return row.source === 'fallback' && MODE === 'scrape';
   });
 
   console.log(
@@ -1188,6 +1268,7 @@ async function ensureVariantsForConfig(cfg, baseItems) {
 function applyVariant(row) {
   return {
     ...row,
+    ai_title: row.variant_ai_title || '',
     ai_message: row.variant_ai_message || row.ai_message,
     is_important: Number(row.variant_is_important ?? row.is_important) || 0,
     event_at: row.variant_event_at || row.event_at,
@@ -1242,7 +1323,8 @@ async function syncAndSendForTargets(targetList) {
         configs.set(key, {
           annee,
           section: String(target.section || '1'),
-          groupe: String(target.groupe || '4')
+          groupe: String(target.groupe || '4'),
+          lang: normalizeLang(target.lang || LANG)
         });
       }
     }
@@ -1256,6 +1338,7 @@ async function syncAndSendForTargets(targetList) {
     const pending = await db.execute({
       sql: `
         SELECT a.*,
+               v.ai_title AS variant_ai_title,
                v.ai_message AS variant_ai_message,
                v.is_relevant AS variant_is_relevant,
                v.is_important AS variant_is_important,
@@ -1365,12 +1448,15 @@ async function syncAndSendForTargets(targetList) {
   return totalSent;
 }
 // Épingle : on retire les messages importants une fois l'événement passé,
-// et on envoie un rappel 20h avant l'événement (une seule fois).
+// et on envoie un rappel avant l'événement (une seule fois). Les événements
+// sans heure sont des journées entières : rappel la veille au soir, sans
+// afficher « 00:00 ». Aucun rappel pour une annulation ou un report.
 async function managePinnedMessages() {
   const { rows } = await db.execute(`
     SELECT d.chat_id, d.message_id, d.pinned, d.reminded,
-           a.id AS announcement_id, a.title,
+           a.id AS announcement_id, a.title, a.body AS announcement_body,
            COALESCE(v.event_at, a.event_at) AS event_at,
+           v.ai_title AS variant_ai_title,
            tg.lang AS chat_lang
     FROM deliveries d
     JOIN announcements a ON a.id = d.announcement_id
@@ -1388,8 +1474,11 @@ async function managePinnedMessages() {
     if (!normalizedEventAt) continue;
     const eventTime = new Date(normalizedEventAt).getTime();
     if (!Number.isFinite(eventTime)) continue;
+    const dateOnly = eventAtIsDateOnly(row.event_at);
+    const eventEnd = eventEndTime(row.event_at);
+    const displayTitle = row.variant_ai_title || row.title;
 
-    if (Number(row.pinned) === 1 && eventTime <= now) {
+    if (Number(row.pinned) === 1 && Number.isFinite(eventEnd) && eventEnd <= now) {
       try {
         await tgCall('unpinChatMessage', {
           chat_id: row.chat_id,
@@ -1406,26 +1495,52 @@ async function managePinnedMessages() {
       continue;
     }
 
-    const inTwentyHours = eventTime - now;
+    if (
+      isCancelledEvent(`${row.title || ''}\n${row.announcement_body || ''}`)
+    ) {
+      if (Number(row.reminded) === 0) {
+        await db.execute({
+          sql: 'UPDATE deliveries SET reminded = 1 WHERE announcement_id = ? AND chat_id = ?',
+          args: [row.announcement_id, row.chat_id]
+        });
+        console.log(
+          `Rappel ignoré (annulation/report) dans ${row.chat_id} : ${row.title}`
+        );
+      }
+      continue;
+    }
+
+    const chatLang = normalizeLang(row.chat_lang || LANG);
+    const locale = { fr: 'fr-FR', en: 'en-GB', ar: 'ar-DZ' }[chatLang] || 'fr-FR';
+    // Date seule : on prévient la veille en soirée (6h avant minuit). Avec une
+    // heure connue : rappel 20h avant.
+    const reminderAt = dateOnly
+      ? eventTime - 6 * 60 * 60 * 1000
+      : eventTime - 20 * 60 * 60 * 1000;
     if (
       Number(row.reminded) === 0 &&
-      inTwentyHours > 0 &&
-      inTwentyHours <= 20 * 60 * 60 * 1000
+      now >= reminderAt &&
+      now < eventTime
     ) {
-      const chatLang = normalizeLang(row.chat_lang || LANG);
-      const locale = { fr: 'fr-FR', en: 'en-GB', ar: 'ar-DZ' }[chatLang] || 'fr-FR';
-      const when = new Date(eventTime).toLocaleString(locale, {
-        timeZone: ALGERIA_TZ,
-        weekday: 'long',
-        day: 'numeric',
-        month: 'long',
-        hour: '2-digit',
-        minute: '2-digit'
-      });
+      const when = dateOnly
+        ? new Date(eventTime).toLocaleDateString(locale, {
+            timeZone: ALGERIA_TZ,
+            weekday: 'long',
+            day: 'numeric',
+            month: 'long'
+          })
+        : new Date(eventTime).toLocaleString(locale, {
+            timeZone: ALGERIA_TZ,
+            weekday: 'long',
+            day: 'numeric',
+            month: 'long',
+            hour: '2-digit',
+            minute: '2-digit'
+          });
       await tgCall('sendMessage', {
         chat_id: row.chat_id,
-        text: t(chatLang, 'reminder', {
-          title: row.title ? `<b>${escapeHtml(row.title)}</b>` : '',
+        text: t(chatLang, dateOnly ? 'reminder_date_only' : 'reminder', {
+          title: displayTitle ? `<b>${escapeHtml(displayTitle)}</b>` : '',
           when
         }),
         parse_mode: 'HTML',
@@ -1435,7 +1550,9 @@ async function managePinnedMessages() {
         sql: 'UPDATE deliveries SET reminded = 1 WHERE announcement_id = ? AND chat_id = ?',
         args: [row.announcement_id, row.chat_id]
       });
-      console.log(`Rappel 20h envoyé dans ${row.chat_id} : ${row.title}`);
+      console.log(
+        `Rappel ${dateOnly ? 'veille' : '20h'} envoyé dans ${row.chat_id} : ${row.title}`
+      );
       await sleep(1100);
     }
   }
@@ -1639,7 +1756,8 @@ async function answerQuestionInner() {
     const rows = await db.execute({
       sql: `SELECT a.title, a.body, a.author, a.published_date,
                    COALESCE(v.event_at, a.event_at) AS event_at,
-                   a.download_url, v.ai_message AS variant_message
+                   a.download_url, v.ai_title AS variant_title,
+                   v.ai_message AS variant_message
             FROM announcements a
             LEFT JOIN announcement_variants v
               ON v.hash = a.hash AND v.section = ? AND v.groupe = ?
@@ -1653,7 +1771,7 @@ async function answerQuestionInner() {
       ]
     });
     stored = rows.rows.map((row) => ({
-      title: row.title,
+      title: row.variant_title || row.title,
       // On donne à l'IA le résumé limité au groupe quand il existe : la
       // réponse ne doit pas citer les autres groupes de l'annonce.
       body: row.variant_message
@@ -2042,28 +2160,28 @@ async function scrapeForChat() {
 
   const sent = await syncAndSendForTargets([target]);
 
-  // Retour visible après un scan manuel (/depinfoski) : sans ce message, un
-  // scan qui ne trouve rien est indiscernable d'un scan qui ne démarre pas.
-  if (typeof sent === 'number') {
-    const groupLang = target.lang || LANG;
+  // Le groupe ne reçoit plus de message « analyse terminée » : quand il n'y a
+  // rien de nouveau, le bot doit rester silencieux. Le récapitulatif sert
+  // uniquement de diagnostic, en message privé au développeur.
+  if (typeof sent === 'number' && ADMIN_CHAT_ID) {
     const text =
       sent > 0
-        ? t(groupLang, 'scan_done_sent', {
+        ? t(LANG, 'scan_done_sent', {
             count: String(sent),
             year: target.annee,
             groupe: target.groupe
           })
-        : t(groupLang, 'scan_done_none', {
+        : t(LANG, 'scan_done_none', {
             year: target.annee,
             groupe: target.groupe
           });
     await tgCall('sendMessage', {
-      chat_id: String(target.chat_id || CHAT_ID),
+      chat_id: String(ADMIN_CHAT_ID),
       text,
       parse_mode: 'HTML'
     }).catch((err) => {
       console.log(
-        `Message de fin de scan impossible dans ${target.title || CHAT_ID} : ` +
+        `Message de fin de scan impossible pour l'admin : ` +
           `${err?.response?.data?.description || err.message}`
       );
     });
@@ -2094,6 +2212,7 @@ async function refreshDeliveredMessages() {
            a.ai_message AS base_ai_message,
            a.priority_score AS base_priority_score,
            a.is_important AS base_is_important,
+           v.ai_title AS variant_ai_title,
            v.ai_message AS variant_ai_message,
            v.priority_score AS variant_priority_score,
            v.is_important AS variant_is_important,
@@ -2137,6 +2256,7 @@ async function refreshDeliveredMessages() {
     const text = formatAnnouncementMessage(
       {
         ...row,
+        ai_title: row.variant_ai_title || '',
         ai_message: body,
         priority_score:
           Number(row.variant_priority_score ?? row.base_priority_score) || 50,
