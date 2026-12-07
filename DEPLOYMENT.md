@@ -91,6 +91,10 @@ Quand une annonce cite plusieurs groupes (ex. une micro-interrogation avec `Grou
 - la date d'épinglage/rappel est celle du groupe concerné, pas celle d'un autre groupe ;
 - si la date du groupe concerné est **déjà passée**, l'annonce est marquée non pertinente pour ce groupe : elle n'est ni envoyée ni rappelée, même si d'autres groupes ont une date future. Le bot ne retombe jamais sur la date d'un autre groupe (cause du faux rappel « 8 décembre » pour le groupe 4) et n'utilise pas la date renvoyée par l'IA quand l'annonce cite plusieurs groupes sans date identifiable pour le groupe ciblé.
 
+Les dates **sans année** sont résolues par rapport à la **date de publication** de l'annonce, jamais par rapport au jour du scan. Une annonce publiée le `02/11/2026` qui parle du « 3 novembre » reste donc le `03/11/2026` (événement passé), même si le scan tourne un mois plus tard : elle n'est pas projetée sur novembre 2027. Une année écrite explicitement (`November 2,2026`, `2 novembre 2026`) est toujours respectée.
+
+Un mode **`DRY_RUN`** permet de tester sans rien envoyer : le workflow génère et enregistre les résumés, affiche dans les logs ce qui *aurait* été envoyé et n'appelle ni `sendMessage` ni `pinChatMessage`. Il s'active avec `dry_run=1` sur le workflow manuel (ou `DRY_RUN=1` en local). Combiné à `chat_id`, il permet de valider un nouveau modèle uniquement dans le groupe d'essai.
+
 Si l'annonce ne donne **aucune heure**, la date est stockée sans heure (`AAAA-MM-JJ`) : le rappel est envoyé la veille au soir et n'affiche jamais un faux `00:00`. Aucun rappel n'est envoyé pour une annonce qui **annule ou reporte** un événement. L'annonce reste épinglée jusqu'à la fin de la journée concernée.
 
 L'annonce de base reste stockée une fois dans `announcements` (contexte de `/askdepinfo`), et les résumés par groupe dans `announcement_variants`. Si l'IA est momentanément indisponible, un secours déterministe limite le texte au groupe ciblé (jamais le texte complet d'une annonce multi-groupes) et sera retenté au prochain `/depinfoski`.

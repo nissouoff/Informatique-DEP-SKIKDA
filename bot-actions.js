@@ -23,6 +23,9 @@ const QUESTION_MESSAGE_ID = process.env.QUESTION_MESSAGE_ID
   : null;
 const USER_NAME = process.env.USER_NAME || '';
 const ASK_MAX_LENGTH = 500;
+// Mode test privé : génère et enregistre les résumés, mais n'envoie/épingle
+// aucun message dans le groupe. Sert à valider un nouveau modèle sans risque.
+const DRY_RUN = process.env.DRY_RUN === '1';
 
 if (!TELEGRAM_TOKEN || !OPENROUTER_API_KEY) {
   throw new Error('Variables TELEGRAM_TOKEN et OPENROUTER_API_KEY manquantes.');
@@ -180,46 +183,83 @@ function startOfToday() {
   return new Date(Date.UTC(value('year'), value('month') - 1, value('day')));
 }
 
-function buildDate(day, month, year) {
+function referenceDate(value) {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return new Date(
+      Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate())
+    );
+  }
+  return startOfToday();
+}
+
+function buildDate(day, month, year, options = {}) {
   const monthNum = typeof month === 'number' ? month : MONTHS[String(month).toLowerCase()];
   if (!monthNum || !day || day < 1 || day > 31) return null;
-  let y = year ? Number(year) : startOfToday().getUTCFullYear();
-  if (!year) {
+  // Une année écrite explicitement est toujours fiable : on ne la modifie jamais.
+  if (year) return new Date(Date.UTC(Number(year), monthNum - 1, day));
+
+  const reference = referenceDate(options.reference);
+  let y = reference.getUTCFullYear();
+  // Une date sans année est interprétée par rapport à la PUBLICATION de
+  // l'annonce, pas par rapport à aujourd'hui. Une annonce publiée le
+  // 02/11/2026 qui parle du « 3 novembre » désigne donc le 03/11/2026, même si
+  // le scan tourne un mois plus tard. On ne bascule sur l'année suivante que
+  // si la date est nettement antérieure à la publication (annonce de décembre
+  // pour un événement de janvier).
+  if (options.roll !== false) {
     const candidate = new Date(Date.UTC(y, monthNum - 1, day));
-    const today = startOfToday();
-    if (candidate < new Date(today.getTime() - 30 * 86400000)) y += 1;
+    if (candidate < new Date(reference.getTime() - 30 * 86400000)) y += 1;
   }
   return new Date(Date.UTC(y, monthNum - 1, day));
 }
 
-function parseDateString(value) {
+function parseDateString(value, options = {}) {
   const text = normalizeText(value);
   const match = text.match(/(\d{1,2})\s*\/\s*(\d{1,2})(?:\s*\/\s*(\d{4}))?/);
   if (!match) return null;
-  return buildDate(Number(match[1]), Number(match[2]), match[3]);
+  return buildDate(Number(match[1]), Number(match[2]), match[3], options);
 }
 
-function extractEventDates(text) {
+// Date de publication d'une annonce : sert de repère pour résoudre les dates
+// sans année. On ne la décale jamais d'une année (roll: false).
+function announcementReferenceDate(item) {
+  return (
+    parseDateString(item?.publishedDate || item?.published_date, {
+      roll: false
+    }) || startOfToday()
+  );
+}
+
+function extractEventDates(text, options = {}) {
   const normalized = normalizeText(text).toLowerCase();
   const dates = [];
+  const reference = options.reference || startOfToday();
   const monthPattern = Object.keys(MONTHS).join('|');
 
-  const dayFirst = new RegExp(`(\\d{1,2})\\s+(${monthPattern})\\s*(\\d{4})?`, 'gi');
+  // « 2 novembre 2026 », « 2 novembre,2026 ».
+  const dayFirst = new RegExp(
+    `(\\d{1,2})\\s+(${monthPattern})\\s*[,\\-]?\\s*(\\d{4})?(?!\\d)`,
+    'gi'
+  );
   let m;
   while ((m = dayFirst.exec(normalized))) {
-    const d = buildDate(Number(m[1]), m[2], m[3]);
+    const d = buildDate(Number(m[1]), m[2], m[3], { reference });
     if (d) dates.push(d);
   }
 
-  const monthFirst = new RegExp(`(${monthPattern})\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:\\s+(\\d{4}))?`, 'gi');
+  // « November 2,2026 », « November 2nd 2026 ».
+  const monthFirst = new RegExp(
+    `(${monthPattern})\\s+(\\d{1,2})(?:st|nd|rd|th)?(?!\\d)\\s*[,\\-]?\\s*(\\d{4})?(?!\\d)`,
+    'gi'
+  );
   while ((m = monthFirst.exec(normalized))) {
-    const d = buildDate(Number(m[2]), m[1], m[3]);
+    const d = buildDate(Number(m[2]), m[1], m[3], { reference });
     if (d) dates.push(d);
   }
 
   const slash = new RegExp('(\\d{1,2})\\s*/\\s*(\\d{1,2})(?:\\s*/\\s*(\\d{4}))?', 'g');
   while ((m = slash.exec(normalized))) {
-    const d = parseDateString(m[0]);
+    const d = parseDateString(m[0], { reference });
     if (d) dates.push(d);
   }
 
@@ -288,7 +328,15 @@ function relevanceCheck(item, cfg) {
   }
 
   const today = startOfToday();
-  const { dates, relative } = extractEventDates(text);
+  // Repère = date de publication : une annonce ancienne garde son année et
+  // n'est pas projetée sur l'année suivante (cause des fausses annonces de
+  // novembre envoyées/épinglées en décembre).
+  const published = parseDateString(
+    item.publishedDate || item.published_date,
+    { roll: false }
+  );
+  const reference = published || today;
+  const { dates, relative } = extractEventDates(text, { reference });
   if (dates.length) {
     const latest = Math.max(...dates.map((d) => d.getTime()));
     return latest >= today.getTime()
@@ -302,7 +350,6 @@ function relevanceCheck(item, cfg) {
   // Les annonces scrapées utilisent `publishedDate`, les lignes relues depuis
   // la base utilisent `published_date` : on accepte les deux pour ne pas
   // rejeter à tort une annonce déjà stockée comme pertinente.
-  const published = parseDateString(item.publishedDate || item.published_date);
   const recent = published && published >= new Date(today.getTime() - 2 * 86400000);
   if (recent) return { relevant: true, reason: 'publication recente' };
   if (published) {
@@ -472,7 +519,7 @@ function scopedAnnouncementText(item, cfg) {
 // explicitement indiquée, on renvoie uniquement la date (AAAA-MM-JJ) : afficher
 // « 00:00 » ferait croire à un horaire qui n'existe pas.
 function eventDateTimeFromText(text, options = {}) {
-  const { dates } = extractEventDates(text);
+  const { dates } = extractEventDates(text, { reference: options.reference });
   const today = startOfToday();
   const upcoming = dates.filter((d) => d >= today).sort((a, b) => a - b);
   const past = dates.filter((d) => d < today).sort((a, b) => b - a);
@@ -518,6 +565,7 @@ function extractEventDateTime(item) {
 
 function extractGroupEventDateTime(item, cfg) {
   const full = `${item.title || ''}\n${item.body || ''}`;
+  const reference = announcementReferenceDate(item);
   const segments = splitAnnouncementSegments(full);
   // Priorité à la ligne du groupe ciblé : c'est elle qui porte SA date/heure.
   const targetSegments = segments.filter((segment) =>
@@ -527,7 +575,8 @@ function extractGroupEventDateTime(item, cfg) {
     // Date du groupe ciblé, même si elle est déjà passée : c'est ce qui permet
     // de marquer l'annonce comme obsolète pour CE groupe.
     const fromGroup = eventDateTimeFromText(targetSegments.join('\n'), {
-      includePast: true
+      includePast: true,
+      reference
     });
     if (fromGroup) return fromGroup;
     // La date peut être dans un segment commun (titre/consigne) qui s'applique
@@ -538,7 +587,7 @@ function extractGroupEventDateTime(item, cfg) {
     );
     return eventDateTimeFromText(
       [...commonSegments, ...targetSegments].join('\n'),
-      { includePast: true }
+      { includePast: true, reference }
     );
   }
 
@@ -546,7 +595,7 @@ function extractGroupEventDateTime(item, cfg) {
   // peut pas savoir quelle date lui appartient. On refuse d'emprunter la date
   // d'un autre groupe (c'est ce qui avait créé le faux rappel du 8 décembre).
   if (extractGroups(full).size > 1) return null;
-  return eventDateTimeFromText(full);
+  return eventDateTimeFromText(full, { reference });
 }
 
 
@@ -1417,6 +1466,16 @@ async function syncAndSendForTargets(targetList) {
     }
 
     for (const ad of due) {
+      const previewTitle = String(ad.ai_title || ad.title || ad.id || '')
+        .replace(/\s+/g, ' ')
+        .slice(0, 90);
+      if (DRY_RUN) {
+        console.log(
+          `  [DRY_RUN] aurait envoyé "${previewTitle}" ` +
+            `(event_at=${ad.event_at || 'aucun'}) à ${target.title || target.chat_id}`
+        );
+        continue;
+      }
       const payload = {
         chat_id: String(target.chat_id),
         text: formatAnnouncementMessage(ad, target.lang || LANG),

@@ -49,6 +49,14 @@ on:
         description: 'Nom affiche de l utilisateur qui pose la question'
         required: false
         type: string
+      dry_run:
+        description: 'Mode test : ne rien envoyer dans le groupe (1 = oui)'
+        required: false
+        default: '0'
+        type: choice
+        options:
+          - '0'
+          - '1'
 
 permissions:
   contents: read
@@ -90,4 +98,5 @@ jobs:
           QUESTION: ${{ inputs.question || '' }}
           QUESTION_MESSAGE_ID: ${{ inputs.question_message_id || '' }}
           USER_NAME: ${{ inputs.user_name || '' }}
+          DRY_RUN: ${{ inputs.dry_run || '0' }}
         run: node bot-actions.js
