@@ -2622,10 +2622,19 @@ async function runSecgroupe() {
       existing.rows.map((row) => normalizeModuleKey(row.name))
     );
 
+    const missing = modules.filter(
+      (name) => !known.has(normalizeModuleKey(name))
+    );
+
+    if (DRY_RUN) {
+      console.log('DRY_RUN modules :', JSON.stringify(modules));
+      console.log('DRY_RUN nouveaux :', JSON.stringify(missing));
+      return;
+    }
+
     const created = [];
-    for (const name of modules) {
+    for (const name of missing) {
       const key = normalizeModuleKey(name);
-      if (known.has(key)) continue;
       known.add(key);
       try {
         const topic = await tgCall('createForumTopic', {

@@ -1,0 +1,41 @@
+name: Test vision /secgroupe (one-shot)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - name: Generer une image d emploi du temps
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 scripts/make-timetable-selftest.py
+      - name: Envoyer la photo de test
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+        run: node scripts/secgroupe-selftest.mjs
+      - name: Tester la lecture de la photo (sans creer de sujet)
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          ORCAROUTER_API_KEY: ${{ secrets.ORCAROUTER_API_KEY }}
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          MODE: secgroupe
+          CHAT_ID: '-1005862366893'
+          LANG: fr
+          DRY_RUN: '1'
+        run: |
+          export PHOTO_FILE_ID=$(node -e "console.log(require('/tmp/secgroupe-selftest.json').file_id)")
+          node bot-actions.js
+      - name: Supprimer la photo de test
+        if: always()
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+        run: node scripts/secgroupe-selftest-cleanup.mjs
