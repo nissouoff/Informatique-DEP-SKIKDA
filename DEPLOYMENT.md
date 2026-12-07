@@ -88,7 +88,8 @@ Quand une annonce cite plusieurs groupes (ex. une micro-interrogation avec `Grou
 
 - chaque groupe ne reçoit **que sa ligne** (sa date, son heure, sa salle) ;
 - un groupe non cité par l'annonce ne la reçoit pas ;
-- la date d'épinglage/rappel est celle du groupe concerné, pas celle d'un autre groupe.
+- la date d'épinglage/rappel est celle du groupe concerné, pas celle d'un autre groupe ;
+- si la date du groupe concerné est **déjà passée**, l'annonce est marquée non pertinente pour ce groupe : elle n'est ni envoyée ni rappelée, même si d'autres groupes ont une date future. Le bot ne retombe jamais sur la date d'un autre groupe (cause du faux rappel « 8 décembre » pour le groupe 4) et n'utilise pas la date renvoyée par l'IA quand l'annonce cite plusieurs groupes sans date identifiable pour le groupe ciblé.
 
 Si l'annonce ne donne **aucune heure**, la date est stockée sans heure (`AAAA-MM-JJ`) : le rappel est envoyé la veille au soir et n'affiche jamais un faux `00:00`. Aucun rappel n'est envoyé pour une annonce qui **annule ou reporte** un événement. L'annonce reste épinglée jusqu'à la fin de la journée concernée.
 
