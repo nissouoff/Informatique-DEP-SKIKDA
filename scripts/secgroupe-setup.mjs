@@ -10,14 +10,24 @@ const db = createClient({
 });
 
 async function tg(method, body) {
-  const res = await fetch(`https://api.telegram.org/bot${TOKEN}/${method}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  });
-  const data = await res.json();
-  if (!data.ok) throw new Error(`${method}: ${data.description}`);
-  return data.result;
+  let lastError;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${TOKEN}/${method}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      const data = await res.json();
+      if (!data.ok) throw new Error(`${method}: ${data.description}`);
+      return data.result;
+    } catch (err) {
+      lastError = err;
+      console.warn(`Essai ${attempt + 1} ${method} echoue: ${err.message}`);
+      await new Promise((resolve) => setTimeout(resolve, 2000 * (attempt + 1)));
+    }
+  }
+  throw lastError;
 }
 
 for (const lang of LANGUAGES) {
