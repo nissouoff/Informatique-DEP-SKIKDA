@@ -111,3 +111,24 @@ CREATE TABLE IF NOT EXISTS ask_prompts (
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (chat_id, user_id, message_id)
 );
+
+-- Dernière photo envoyée par un membre dans un groupe : elle sert à /secgroupe
+-- quand la commande n'est pas envoyée en réponse directe à la photo.
+CREATE TABLE IF NOT EXISTS pending_photos (
+  chat_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  message_id INTEGER NOT NULL,
+  file_id TEXT NOT NULL,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (chat_id, user_id)
+);
+
+-- Sujets (topics) créés dans un forum à partir de l'emploi du temps.
+CREATE TABLE IF NOT EXISTS group_topics (
+  chat_id TEXT NOT NULL,
+  topic_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  module TEXT,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (chat_id, topic_id)
+);

@@ -111,18 +111,38 @@ const SCHEMA_STATEMENTS = [
     message_id INTEGER NOT NULL,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (chat_id, user_id, message_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS pending_photos (
+    chat_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    message_id INTEGER NOT NULL,
+    file_id TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (chat_id, user_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS group_topics (
+    chat_id TEXT NOT NULL,
+    topic_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    module TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (chat_id, topic_id)
   )`
 ];
 
 const ASK_COOLDOWN_SECONDS = 60;
 const ASK_MAX_LENGTH = 500;
+// Tant que la fonction est en test, elle n'est autorisée que dans le groupe
+// d'essai. Après validation, retirer cette restriction (ou la rendre dynamique).
+const SECGROUPE_CHAT_ID = '-1005862366893';
 const DISPATCH_MODES = [
   'scheduled',
   'admin_request',
   'admin_decision',
   'scrape',
   'refresh',
-  'ask'
+  'ask',
+  'secgroupe'
 ];
 
 let schemaReady = false;
@@ -732,6 +752,173 @@ async function handleStopDepinfo(msg, env, db) {
   }).catch(() => {});
 }
 
+function pickLargestPhoto(photos) {
+  if (!Array.isArray(photos) || !photos.length) return null;
+  // Telegram renvoie les tailles de la plus petite à la plus grande.
+  return photos[photos.length - 1];
+}
+
+// Mémorise la dernière photo d'un membre dans le groupe : /secgroupe peut ainsi
+// être utilisé juste après la photo, sans avoir à y répondre directement.
+async function handleGroupPhoto(msg, env, db) {
+  const chat = msg.chat || {};
+  if (!['group', 'supergroup'].includes(chat.type)) return;
+  const from = msg.from || {};
+  if (!from.id || from.is_bot) return;
+  const photo = pickLargestPhoto(msg.photo);
+  if (!photo) return;
+  await db.execute({
+    sql: `INSERT INTO pending_photos (chat_id, user_id, message_id, file_id, created_at)
+          VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+          ON CONFLICT(chat_id, user_id) DO UPDATE SET
+            message_id = excluded.message_id,
+            file_id = excluded.file_id,
+            created_at = CURRENT_TIMESTAMP`,
+    args: [
+      String(chat.id),
+      String(from.id),
+      Number(msg.message_id),
+      photo.file_id
+    ]
+  });
+}
+
+// /secgroupe : lit une photo d'emploi du temps et crée un sujet (topic) par
+// module dans le forum. Réservé aux administrateurs approuvés du groupe.
+async function handleSecgroupe(msg, env, db) {
+  const chat = msg.chat;
+  const from = msg.from || {};
+  if (!['group', 'supergroup'].includes(chat.type)) return;
+  if (from.is_bot) return;
+
+  const lang = langOf(from);
+  const threadId = msg.message_thread_id
+    ? Number(msg.message_thread_id)
+    : null;
+  const replyOptions = threadId ? { message_thread_id: threadId } : {};
+
+  if (String(chat.id) !== SECGROUPE_CHAT_ID) {
+    await tg(env, 'sendMessage', {
+      chat_id: chat.id,
+      text: t(lang, 'secgroupe_not_available'),
+      parse_mode: 'HTML',
+      ...replyOptions
+    }).catch(() => {});
+    return;
+  }
+
+  const senderId = String(from.id || '');
+  if (!(await isGroupAdmin(env, chat.id, senderId))) {
+    await tg(env, 'sendMessage', {
+      chat_id: chat.id,
+      text: t(lang, 'not_admin'),
+      parse_mode: 'HTML',
+      ...replyOptions
+    }).catch(() => {});
+    return;
+  }
+
+  if (!(await isApproved(db, senderId))) {
+    await tg(env, 'sendMessage', {
+      chat_id: chat.id,
+      text: t(lang, 'pending_or_rejected'),
+      parse_mode: 'HTML',
+      ...replyOptions
+    }).catch(() => {});
+    return;
+  }
+
+  const found = await db.execute({
+    sql: `SELECT tg.*, u.status AS owner_status
+          FROM targets tg
+          LEFT JOIN users u ON u.user_id = tg.owner_user_id
+          WHERE tg.chat_id = ?`,
+    args: [String(chat.id)]
+  });
+  const target = found.rows[0];
+  if (
+    !target ||
+    Number(target.active) !== 1 ||
+    Number(target.bot_admin) !== 1 ||
+    String(target.owner_status || '') !== 'approved'
+  ) {
+    await tg(env, 'sendMessage', {
+      chat_id: chat.id,
+      text: t(lang, 'ask_not_running'),
+      parse_mode: 'HTML',
+      ...replyOptions
+    }).catch(() => {});
+    return;
+  }
+
+  // Priorité à la photo à laquelle la commande répond, puis à la photo
+  // envoyée avec la commande en légende.
+  let photo = pickLargestPhoto(msg.reply_to_message?.photo);
+  let photoMessageId = photo ? msg.reply_to_message.message_id : null;
+
+  if (!photo) {
+    photo = pickLargestPhoto(msg.photo);
+    photoMessageId = photo ? msg.message_id : null;
+  }
+
+  if (!photo) {
+    const stored = await db.execute({
+      sql: `SELECT message_id, file_id FROM pending_photos
+            WHERE chat_id = ? AND user_id = ?
+              AND created_at > datetime('now', '-30 minutes')`,
+      args: [String(chat.id), senderId]
+    });
+    if (stored.rows[0]) {
+      photo = { file_id: stored.rows[0].file_id };
+      photoMessageId = stored.rows[0].message_id;
+    }
+  }
+
+  if (!photo) {
+    await tg(env, 'sendMessage', {
+      chat_id: chat.id,
+      text: t(lang, 'secgroupe_need_photo'),
+      parse_mode: 'HTML',
+      ...replyOptions
+    }).catch(() => {});
+    return;
+  }
+
+  await tg(env, 'sendMessage', {
+    chat_id: chat.id,
+    text: t(lang, 'secgroupe_working'),
+    parse_mode: 'HTML',
+    ...replyOptions
+  }).catch(() => {});
+
+  try {
+    await db.execute({
+      sql: 'DELETE FROM pending_photos WHERE chat_id = ? AND user_id = ?',
+      args: [String(chat.id), senderId]
+    });
+    await dispatchWorkflow(env, {
+      mode: 'secgroupe',
+      chat_id: String(chat.id),
+      photo_file_id: String(photo.file_id),
+      photo_message_id: String(photoMessageId || ''),
+      thread_id: threadId ? String(threadId) : '',
+      lang,
+      user_name:
+        [from.first_name, from.last_name].filter(Boolean).join(' ') ||
+        from.username ||
+        ''
+    });
+  } catch (err) {
+    console.error('dispatch secgroupe:', err);
+    await tg(env, 'sendMessage', {
+      chat_id: chat.id,
+      text: t(lang, 'secgroupe_error'),
+      parse_mode: 'HTML',
+      ...replyOptions
+    }).catch(() => {});
+  }
+}
+
 function askQuestionFromText(text) {
   return String(text || '')
     .trim()
@@ -1178,7 +1365,23 @@ async function handleUpdate(update, env) {
   }
 
   const msg = update.message || update.channel_post;
-  if (!msg || !msg.text) return;
+  if (!msg) return;
+
+  if (!msg.text) {
+    if (msg.photo) {
+      // Une photo est mémorisée pour le prochain /secgroupe de ce membre.
+      await handleGroupPhoto(msg, env, db);
+      // /secgroupe peut aussi être envoyé directement en légende de la photo.
+      const captionCommand = String(msg.caption || '')
+        .trim()
+        .split(/\s+/)[0]
+        .toLowerCase();
+      if (msg.chat.type !== 'private' && /^\/secgroupe(@\w+)?$/.test(captionCommand)) {
+        await handleSecgroupe(msg, env, db);
+      }
+    }
+    return;
+  }
 
   if (msg.chat.type === 'private') {
     await handlePrivateMessage(msg, env, db);
@@ -1190,6 +1393,8 @@ async function handleUpdate(update, env) {
       await handleStopDepinfo(msg, env, db);
     } else if (/^\/askdepinfo(@\w+)?$/.test(command)) {
       await handleAskDepinfo(msg, env, db);
+    } else if (/^\/secgroupe(@\w+)?$/.test(command)) {
+      await handleSecgroupe(msg, env, db);
     } else {
       await handleAskPromptReply(msg, env, db);
     }
@@ -1281,6 +1486,38 @@ export default {
             {
               command: 'askdepinfo',
               description: t(lang, 'command_ask_desc')
+            }
+          ]
+        );
+      }
+
+      // La fonction /secgroupe reste limitée au groupe d'essai : on n'ajoute la
+      // commande qu'à ce chat (scope "chat"), en réincluant les commandes
+      // habituelles car ce scope remplace les commandes globales du groupe.
+      for (const lang of LANGUAGES) {
+        results[`secgroupe_${lang}`] = await setCommands(
+          env,
+          {
+            type: 'chat',
+            chat_id: Number(SECGROUPE_CHAT_ID),
+            language_code: lang
+          },
+          [
+            {
+              command: 'depinfoski',
+              description: t(lang, 'command_depinfoski_desc')
+            },
+            {
+              command: 'stopdepinfo',
+              description: t(lang, 'command_stopdepinfo_desc')
+            },
+            {
+              command: 'askdepinfo',
+              description: t(lang, 'command_ask_desc')
+            },
+            {
+              command: 'secgroupe',
+              description: t(lang, 'command_secgroupe_desc')
             }
           ]
         );

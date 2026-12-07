@@ -166,11 +166,27 @@ const DICT = {
     ask_error: '⚠️ Je n\'ai pas pu lancer la recherche. Réessaie dans un instant.',
     ask_service_error:
       '⚠️ Je n\'arrive pas à répondre pour le moment. Réessaie plus tard ou contacte <b>@anisSarroub</b>.',
+    secgroupe_not_available:
+      '🧪 <b>/secgroupe est encore en test</b> dans le groupe d\'essai. Elle sera disponible ici après validation.',
+    secgroupe_need_photo:
+      '📸 Envoie d\'abord une <b>photo de l\'emploi du temps</b>, puis tape <code>/secgroupe</code> (ou réponds à la photo avec <code>/secgroupe</code>).',
+    secgroupe_working: '📸 <b>J\'analyse l\'emploi du temps…</b>',
+    secgroupe_error:
+      '⚠️ Je n\'ai pas pu lancer l\'analyse. Réessaie dans un instant.',
+    secgroupe_ai_error:
+      '⚠️ Je n\'ai pas réussi à lire la photo. Réessaie avec une image plus nette.',
+    secgroupe_no_modules:
+      '⚠️ Je n\'ai trouvé aucun nom de module lisible sur cette photo.',
+    secgroupe_created:
+      '✅ <b>{count} sujet(s) créé(s)</b> à partir de l\'emploi du temps :\n{list}',
+    secgroupe_exists:
+      'ℹ️ Aucun nouveau sujet : tous les modules de cette photo existent déjà.',
     command_start_desc: 'Démarrer, statut ou demande d\'accès',
     command_config_desc: 'Changer la promotion et le groupe',
     command_depinfoski_desc: 'Démarrer / relancer le scan des annonces',
     command_stopdepinfo_desc: 'Arrêter le bot dans ce groupe',
-    command_ask_desc: 'Poser une question sur les annonces'
+    command_ask_desc: 'Poser une question sur les annonces',
+    command_secgroupe_desc: 'Créer les sujets à partir d\'une photo d\'emploi du temps'
   },
 
   en: {
@@ -337,11 +353,27 @@ const DICT = {
     ask_error: '⚠️ I couldn\'t start the search. Please try again in a moment.',
     ask_service_error:
       '⚠️ I can\'t answer right now. Please try again later or contact <b>@anisSarroub</b>.',
+    secgroupe_not_available:
+      '🧪 <b>/secgroupe is still being tested</b> in the test group. It will be available here after validation.',
+    secgroupe_need_photo:
+      '📸 First send a <b>photo of the timetable</b>, then type <code>/secgroupe</code> (or reply to the photo with <code>/secgroupe</code>).',
+    secgroupe_working: '📸 <b>I\'m reading the timetable…</b>',
+    secgroupe_error:
+      '⚠️ I couldn\'t start the analysis. Please try again in a moment.',
+    secgroupe_ai_error:
+      '⚠️ I couldn\'t read the photo. Please try again with a sharper image.',
+    secgroupe_no_modules:
+      '⚠️ I couldn\'t find any readable module name on this photo.',
+    secgroupe_created:
+      '✅ <b>{count} topic(s) created</b> from the timetable:\n{list}',
+    secgroupe_exists:
+      'ℹ️ No new topic: every module on this photo already exists.',
     command_start_desc: 'Start, status or request access',
     command_config_desc: 'Change year and group',
     command_depinfoski_desc: 'Start / restart announcement scan',
     command_stopdepinfo_desc: 'Stop the bot in this group',
-    command_ask_desc: 'Ask a question about announcements'
+    command_ask_desc: 'Ask a question about announcements',
+    command_secgroupe_desc: 'Create topics from a timetable photo'
   },
 
   ar: {
@@ -508,11 +540,26 @@ const DICT = {
     ask_error: '⚠️ لم أتمكن من بدء البحث. أعد المحاولة بعد قليل.',
     ask_service_error:
       '⚠️ لا أستطيع الإجابة حاليا. أعد المحاولة لاحقا أو تواصل مع <b>@anisSarroub</b>.',
+    secgroupe_not_available:
+      '🧪 <b>الأمر /secgroupe قيد الاختبار</b> في مجموعة التجربة. سيتوفر هنا بعد التحقق.',
+    secgroupe_need_photo:
+      '📸 أرسل أولا <b>صورة جدول التوقيت</b> ثم اكتب <code>/secgroupe</code> (أو رد على الصورة بـ <code>/secgroupe</code>).',
+    secgroupe_working: '📸 <b>أقوم بتحليل جدول التوقيت…</b>',
+    secgroupe_error: '⚠️ لم أتمكن من بدء التحليل. أعد المحاولة بعد قليل.',
+    secgroupe_ai_error:
+      '⚠️ لم أتمكن من قراءة الصورة. أعد المحاولة بصورة أوضح.',
+    secgroupe_no_modules:
+      '⚠️ لم أجد أسماء وحدات واضحة في هذه الصورة.',
+    secgroupe_created:
+      '✅ <b>تم إنشاء {count} موضوع/مواضيع</b> من جدول التوقيت:\n{list}',
+    secgroupe_exists:
+      'ℹ️ لا يوجد موضوع جديد: كل وحدات هذه الصورة موجودة بالفعل.',
     command_start_desc: 'التشغيل أو الحالة أو طلب الوصول',
     command_config_desc: 'تغيير السنة والفوج',
     command_depinfoski_desc: 'تشغيل / إعادة تشغيل فحص الإعلانات',
     command_stopdepinfo_desc: 'إيقاف البوت في هذه المجموعة',
-    command_ask_desc: 'طرح سؤال حول الإعلانات'
+    command_ask_desc: 'طرح سؤال حول الإعلانات',
+    command_secgroupe_desc: 'إنشاء مواضيع من صورة جدول التوقيت'
   }
 };
 

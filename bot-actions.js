@@ -22,6 +22,12 @@ const QUESTION_MESSAGE_ID = process.env.QUESTION_MESSAGE_ID
   ? Number(process.env.QUESTION_MESSAGE_ID)
   : null;
 const USER_NAME = process.env.USER_NAME || '';
+const PHOTO_FILE_ID = process.env.PHOTO_FILE_ID || '';
+const PHOTO_MESSAGE_ID = process.env.PHOTO_MESSAGE_ID
+  ? Number(process.env.PHOTO_MESSAGE_ID)
+  : null;
+const THREAD_ID = process.env.THREAD_ID ? Number(process.env.THREAD_ID) : null;
+const ORCAROUTER_API_KEY = process.env.ORCAROUTER_API_KEY || '';
 const ASK_MAX_LENGTH = 500;
 // Mode test privé : génère et enregistre les résumés, mais n'envoie/épingle
 // aucun message dans le groupe. Sert à valider un nouveau modèle sans risque.
@@ -2413,6 +2419,259 @@ async function refreshDeliveredMessages() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// /secgroupe : lit une photo d'emploi du temps et crée un sujet par module.
+// ---------------------------------------------------------------------------
+
+const SECGROUPE_MAX_MODULES = 30;
+const SECGROUPE_MAX_NAME = 64;
+
+const SECGROUPE_PROMPT = `Tu lis la photo d'un emploi du temps universitaire (département d'informatique, Algérie).
+Renvoie UNIQUEMENT un tableau JSON de chaînes de caractères : chaque chaîne est le nom d'un module / d'une matière présent sur la photo.
+Règles :
+1. Recopie le nom tel qu'il est écrit (français, arabe ou anglais), sans le traduire.
+2. Ignore les jours, les heures, les salles, les noms d'enseignants, les en-têtes (« Emploi du temps », « Semestre », « Groupe »...) et les numéros de groupe.
+3. Ne mets jamais deux fois le même module.
+4. Si un nom est coupé ou illisible, ne l'invente pas : ignore-le.
+5. Maximum ${SECGROUPE_MAX_MODULES} modules.
+Exemple de réponse : ["Analyse et conception","Algorithmique","Base de données"]
+Si aucun module n'est lisible, réponds : []`;
+
+function visionProviders() {
+  const providers = [];
+  if (ORCAROUTER_API_KEY) {
+    providers.push({
+      label: 'orcarouter',
+      baseUrl: 'https://api.orcarouter.ai/v1',
+      apiKey: ORCAROUTER_API_KEY,
+      model: 'z-ai/glm-5.3-flash-free'
+    });
+  }
+  if (OPENROUTER_API_KEY) {
+    providers.push({
+      label: 'openrouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      apiKey: OPENROUTER_API_KEY,
+      model: 'z-ai/glm-5.3-flash'
+    });
+    providers.push({
+      label: 'openrouter-free',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      apiKey: OPENROUTER_API_KEY,
+      model: 'google/gemma-4-26b-a4b-it:free'
+    });
+  }
+  return providers;
+}
+
+async function downloadPhotoAsBase64(fileId) {
+  const file = await tgCall('getFile', { file_id: fileId });
+  if (!file?.file_path) throw new Error('getFile: file_path manquant');
+  const url = `https://api.telegram.org/file/bot${TELEGRAM_TOKEN}/${file.file_path}`;
+  const { data } = await axios.get(url, {
+    responseType: 'arraybuffer',
+    timeout: 60000,
+    maxContentLength: 25 * 1024 * 1024
+  });
+  return Buffer.from(data).toString('base64');
+}
+
+async function requestModulesFromVision(provider, dataUrl) {
+  const payload = {
+    model: provider.model,
+    temperature: 0,
+    max_tokens: 800,
+    messages: [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: SECGROUPE_PROMPT },
+          { type: 'image_url', image_url: { url: dataUrl } }
+        ]
+      }
+    ]
+  };
+  const { data } = await axios.post(`${provider.baseUrl}/chat/completions`, payload, {
+    headers: {
+      authorization: `Bearer ${provider.apiKey}`,
+      'content-type': 'application/json',
+      ...(provider.baseUrl.includes('openrouter')
+        ? {
+            'HTTP-Referer': 'https://depinfoskikda.com/',
+            'X-Title': 'DepInfo Skikda'
+          }
+        : {})
+    },
+    timeout: 120000
+  });
+  const content = data?.choices?.[0]?.message?.content;
+  if (Array.isArray(content)) {
+    return content.map((part) => part?.text || '').join('\n');
+  }
+  return String(content || '');
+}
+
+function normalizeModuleKey(name) {
+  return String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0600-\u06ff]+/g, ' ')
+    .trim();
+}
+
+function sanitizeModuleNames(rawList) {
+  const seen = new Set();
+  const names = [];
+  for (const item of Array.isArray(rawList) ? rawList : []) {
+    let name = typeof item === 'string'
+      ? item
+      : item?.module || item?.name || item?.matiere || item?.title || '';
+    name = String(name)
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .replace(/^[\s\-–—•*·\d.)/]+/, '')
+      .trim();
+    if (!name) continue;
+    if (name.length > SECGROUPE_MAX_NAME) name = name.slice(0, SECGROUPE_MAX_NAME).trim();
+    const key = normalizeModuleKey(name);
+    if (!key || seen.has(key)) continue;
+    if (/^(emploi du temps|semestre|groupe|module|mati[eè]re|jour|horaire)$/.test(key)) continue;
+    seen.add(key);
+    names.push(name);
+    if (names.length >= SECGROUPE_MAX_MODULES) break;
+  }
+  return names;
+}
+
+function extractModuleNames(rawText) {
+  const cleaned = String(rawText || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/```json/gi, '')
+    .replace(/```/g, '')
+    .trim();
+  const start = cleaned.indexOf('[');
+  const end = cleaned.lastIndexOf(']');
+  if (start === -1 || end === -1) return [];
+  try {
+    return sanitizeModuleNames(JSON.parse(cleaned.slice(start, end + 1)));
+  } catch {
+    return [];
+  }
+}
+
+async function readModulesFromPhoto(fileId) {
+  const base64 = await downloadPhotoAsBase64(fileId);
+  const dataUrl = `data:image/jpeg;base64,${base64}`;
+  let lastError = null;
+  for (const provider of visionProviders()) {
+    try {
+      console.log(`Vision: essai ${provider.label} (${provider.model})`);
+      const raw = await requestModulesFromVision(provider, dataUrl);
+      const modules = extractModuleNames(raw);
+      if (modules.length) {
+        console.log(`Vision: ${modules.length} module(s) via ${provider.label}`);
+        return modules;
+      }
+      console.warn(`Vision: réponse vide via ${provider.label}`);
+    } catch (err) {
+      lastError = err;
+      console.warn(
+        `Vision: échec ${provider.label} —`,
+        err.response?.status || '',
+        err.response?.data?.error?.message || err.message
+      );
+    }
+  }
+  if (lastError) throw lastError;
+  return [];
+}
+
+function secgroupeReplyOptions() {
+  return THREAD_ID ? { message_thread_id: THREAD_ID } : {};
+}
+
+async function runSecgroupe() {
+  const chatId = CHAT_ID;
+  const lang = LANG;
+  const reply = (text) =>
+    tgCall('sendMessage', {
+      chat_id: chatId,
+      text,
+      parse_mode: 'HTML',
+      disable_web_page_preview: true,
+      ...secgroupeReplyOptions()
+    });
+
+  try {
+    if (!chatId || !PHOTO_FILE_ID) {
+      throw new Error('CHAT_ID ou PHOTO_FILE_ID manquant');
+    }
+
+    const modules = await readModulesFromPhoto(PHOTO_FILE_ID);
+    if (!modules.length) {
+      await reply(t(lang, 'secgroupe_no_modules'));
+      return;
+    }
+
+    const existing = await db.execute({
+      sql: 'SELECT name FROM group_topics WHERE chat_id = ?',
+      args: [String(chatId)]
+    });
+    const known = new Set(
+      existing.rows.map((row) => normalizeModuleKey(row.name))
+    );
+
+    const created = [];
+    for (const name of modules) {
+      const key = normalizeModuleKey(name);
+      if (known.has(key)) continue;
+      known.add(key);
+      try {
+        const topic = await tgCall('createForumTopic', {
+          chat_id: chatId,
+          name
+        });
+        if (!topic?.message_thread_id) continue;
+        await db.execute({
+          sql: `INSERT OR REPLACE INTO group_topics
+                  (chat_id, topic_id, name, module, created_at)
+                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+          args: [String(chatId), Number(topic.message_thread_id), name, name]
+        });
+        created.push({ name, topicId: Number(topic.message_thread_id) });
+        console.log(`Sujet créé : ${name} (#${topic.message_thread_id})`);
+      } catch (err) {
+        console.error(
+          `Création du sujet « ${name} » impossible :`,
+          err.response?.data?.description || err.message
+        );
+      }
+      // Petite pause pour respecter les limites Telegram.
+      await sleep(400);
+    }
+
+    if (!created.length) {
+      await reply(t(lang, 'secgroupe_exists'));
+      return;
+    }
+
+    const list = created
+      .map((topic) => `• <b>${escapeHtml(topic.name)}</b>`)
+      .join('\n');
+    await reply(
+      t(lang, 'secgroupe_created', { count: created.length, list })
+    );
+
+    if (PHOTO_MESSAGE_ID) {
+      console.log(`Photo source : message ${PHOTO_MESSAGE_ID}`);
+    }
+  } catch (err) {
+    console.error('secgroupe:', err.response?.data || err.message);
+    await reply(t(lang, 'secgroupe_ai_error')).catch(() => {});
+  }
+}
+
 async function main() {
   await ensureSchema();
   console.log(`Mode : ${MODE}`);
@@ -2432,6 +2691,9 @@ async function main() {
       break;
     case 'ask':
       await answerQuestion();
+      break;
+    case 'secgroupe':
+      await runSecgroupe();
       break;
     default:
       await scheduledRun();
