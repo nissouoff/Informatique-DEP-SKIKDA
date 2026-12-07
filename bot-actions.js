@@ -471,11 +471,16 @@ function scopedAnnouncementText(item, cfg) {
 // Date/heure de l'événement à partir d'un texte donné. Si l'heure n'est pas
 // explicitement indiquée, on renvoie uniquement la date (AAAA-MM-JJ) : afficher
 // « 00:00 » ferait croire à un horaire qui n'existe pas.
-function eventDateTimeFromText(text) {
+function eventDateTimeFromText(text, options = {}) {
   const { dates } = extractEventDates(text);
   const today = startOfToday();
   const upcoming = dates.filter((d) => d >= today).sort((a, b) => a - b);
-  if (!upcoming.length) return null;
+  const past = dates.filter((d) => d < today).sort((a, b) => b - a);
+  // Par défaut on ne garde que les dates à venir. Pour la ligne d'un groupe,
+  // on veut aussi connaître une date déjà passée : c'est elle qui prouve que
+  // l'événement du groupe a eu lieu et qu'il ne faut plus l'annoncer/rappeler.
+  const date = upcoming[0] || (options.includePast ? past[0] : null);
+  if (!date) return null;
 
   const normalized = normalizeText(text);
   // On exige "14h", "14h30" ou "14:30" : un simple "Groupe 4 :" ne doit pas
@@ -494,7 +499,6 @@ function eventDateTimeFromText(text) {
     }
   }
 
-  const date = upcoming[0];
   const y = date.getUTCFullYear();
   const mo = String(date.getUTCMonth() + 1).padStart(2, '0');
   const d = String(date.getUTCDate()).padStart(2, '0');
@@ -514,18 +518,35 @@ function extractEventDateTime(item) {
 
 function extractGroupEventDateTime(item, cfg) {
   const full = `${item.title || ''}\n${item.body || ''}`;
+  const segments = splitAnnouncementSegments(full);
   // Priorité à la ligne du groupe ciblé : c'est elle qui porte SA date/heure.
-  const targetSegments = splitAnnouncementSegments(full).filter((segment) =>
+  const targetSegments = segments.filter((segment) =>
     segmentMentionsGroup(segment, cfg.groupe)
   );
   if (targetSegments.length) {
-    const fromGroup = eventDateTimeFromText(targetSegments.join('\n'));
+    // Date du groupe ciblé, même si elle est déjà passée : c'est ce qui permet
+    // de marquer l'annonce comme obsolète pour CE groupe.
+    const fromGroup = eventDateTimeFromText(targetSegments.join('\n'), {
+      includePast: true
+    });
     if (fromGroup) return fromGroup;
+    // La date peut être dans un segment commun (titre/consigne) qui s'applique
+    // à tous les groupes. On garde alors uniquement commun + groupe ciblé,
+    // jamais les lignes des autres groupes.
+    const commonSegments = segments.filter(
+      (segment) => extractGroups(segment).size === 0
+    );
+    return eventDateTimeFromText(
+      [...commonSegments, ...targetSegments].join('\n'),
+      { includePast: true }
+    );
   }
-  return (
-    eventDateTimeFromText(scopedAnnouncementText(item, cfg)) ||
-    eventDateTimeFromText(full)
-  );
+
+  // Aucun segment du groupe ciblé : si l'annonce cite plusieurs groupes, on ne
+  // peut pas savoir quelle date lui appartient. On refuse d'emprunter la date
+  // d'un autre groupe (c'est ce qui avait créé le faux rappel du 8 décembre).
+  if (extractGroups(full).size > 1) return null;
+  return eventDateTimeFromText(full);
 }
 
 
@@ -1108,12 +1129,20 @@ function buildVariantFromAI(item, cfg, ai) {
   const scopedText = scopedAnnouncementText(item, cfg);
   const scopedItem = { ...item, body: scopedText };
   const deterministicEvent = extractGroupEventDateTime(item, cfg);
+  const mentionedGroups = extractGroups(
+    `${item.title || ''}\n${item.body || ''}`
+  );
   // Le filtre déterministe a déjà validé le groupe/section : on ne laisse pas
   // l'IA rejeter une annonce qu'il a jugée pertinente (faux négatif fréquent
   // sur les textes courts ou en arabe).
   let isRelevant =
     ai?.is_relevant !== false || isAnnouncementRelevant(item, cfg);
-  const eventAt = deterministicEvent || toStoredEventAt(ai?.event_at);
+  const aiEvent = toStoredEventAt(ai?.event_at);
+  // Annonce multi-groupes : si la date propre au groupe ciblé n'a pas pu être
+  // extraite, la date renvoyée par l'IA peut appartenir à un autre groupe. On
+  // ne l'utilise jamais dans ce cas (faux rappel « 8 décembre » pour le G4).
+  const eventAt =
+    deterministicEvent || (mentionedGroups.size > 1 ? null : aiEvent);
   if (eventAt && isEventPassed(eventAt)) isRelevant = false;
 
   const hadAiSummary = Boolean(cleanAiMessage(ai?.ai_message || ''));
