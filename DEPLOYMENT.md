@@ -116,6 +116,19 @@ Si le membre tape `/askdepinfo` **sans question**, le bot répond « Quelle est 
 
 Le mode `ask` a sa **propre concurrence** (`depinfo-<chat_id>`) : les questions de groupes différents ne se bloquent pas et ne retardent pas le scan horaire.
 
+### `/secgroupe` (sujets du forum à partir de l'emploi du temps)
+
+Dans un groupe transformé en **forum**, un administrateur envoie une **photo de l'emploi du temps**, puis tape `/secgroupe` (ou répond à la photo avec `/secgroupe`, ou met la commande en légende de la photo). La dernière photo envoyée par ce membre est mémorisée 30 minutes dans `pending_photos`.
+
+1. Le Worker vérifie le groupe actif, le bot admin (droit **Gérer les sujets**), le propriétaire approuvé, puis déclenche le workflow en mode `secgroupe`.
+2. Le workflow télécharge la photo (`getFile`), l'envoie à un modèle de vision (OrcaRouter, puis OpenRouter en secours) et récupère **uniquement les noms de modules** (jours, heures, salles et enseignants ignorés).
+3. Les noms sont nettoyés et dédupliqués. Un **sujet est créé par module absent** de `group_topics` ; le sujet intégré `General` n'est jamais recréé.
+4. Le bot répond avec la liste des sujets créés, ou indique qu'aucun module nouveau n'a été trouvé.
+
+La commande reste limitée au groupe d'essai via `SECGROUPE_CHAT_ID` dans `worker.js`. Pour la généraliser, retirer ce filtre (et enregistrer la commande pour tous les groupes dans `/commands`).
+
+`DRY_RUN=1` (entrée `dry_run=1` du workflow) lit la photo et journalise les modules **sans créer ni envoyer** quoi que ce soit.
+
 ### Alerte doublon à l'admin
 
 Quand une demande d'accès (ou de changement de config) concerne une année + un groupe déjà utilisés par **un autre propriétaire**, le message envoyé au développeur ajoute une alerte listant ces groupes, leur propriétaire et leur état (en marche / arrêté). Cela permet de vérifier qu'il ne s'agit pas du même groupe avant d'accepter. Les groupes du demandeur lui-même et les autres groupes ne sont pas listés.
