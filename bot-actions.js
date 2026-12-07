@@ -5,6 +5,11 @@ import { readFileSync } from 'node:fs';
 import { createClient } from '@libsql/client';
 import { OpenRouter } from '@openrouter/sdk';
 import { t, normalizeLang, langOf } from './i18n.js';
+import {
+  TOPIC_ROUTER_SYSTEM,
+  buildTopicRouterPrompt,
+  parseTopicRoute
+} from './topic-router.js';
 
 const TARGET_URL = 'https://depinfoskikda.com/';
 const TELEGRAM_TOKEN = process.env.TELEGRAM_TOKEN;
@@ -32,6 +37,9 @@ const ASK_MAX_LENGTH = 500;
 // Mode test privé : génère et enregistre les résumés, mais n'envoie/épingle
 // aucun message dans le groupe. Sert à valider un nouveau modèle sans risque.
 const DRY_RUN = process.env.DRY_RUN === '1';
+// Groupes où les annonces sont routées vers les sujets créés par /secgroupe.
+// (Pour l'instant, uniquement le groupe de test.)
+const TOPIC_ROUTING_CHAT_IDS = new Set(['-1005862366893']);
 
 if (!TELEGRAM_TOKEN || !OPENROUTER_API_KEY) {
   throw new Error('Variables TELEGRAM_TOKEN et OPENROUTER_API_KEY manquantes.');
@@ -1363,6 +1371,87 @@ function applyVariant(row) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Routage d'une annonce vers le sujet du module concerné (forum de test).
+// ---------------------------------------------------------------------------
+
+const forumTopicsCache = new Map();
+
+async function loadForumTopics(chatId) {
+  if (forumTopicsCache.has(chatId)) return forumTopicsCache.get(chatId);
+  const result = await db.execute({
+    sql: 'SELECT topic_id, name FROM group_topics WHERE chat_id = ? ORDER BY topic_id',
+    args: [String(chatId)]
+  });
+  const topics = result.rows
+    .map((row) => ({
+      topic_id: Number(row.topic_id),
+      name: String(row.name || '').trim()
+    }))
+    .filter((topic) => topic.topic_id && topic.name);
+  forumTopicsCache.set(chatId, topics);
+  return topics;
+}
+
+function announcementRoutingText(ad) {
+  const title = String(ad.ai_title || ad.title || '').replace(/\s+/g, ' ').trim();
+  const body = String(ad.ai_message || ad.body || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+    .slice(0, 2500);
+  return [title, body].filter(Boolean).join('\n').trim();
+}
+
+async function routeAnnouncementToTopic(target, ad) {
+  const chatId = String(target.chat_id || '');
+  if (!TOPIC_ROUTING_CHAT_IDS.has(chatId)) return null;
+
+  const topics = await loadForumTopics(chatId);
+  if (!topics.length) return null;
+
+  const announcement = announcementRoutingText(ad);
+  if (!announcement) return null;
+
+  try {
+    const stream = await openrouter.chat.send({
+      chatRequest: {
+        model: 'nvidia/nemotron-3.5-lightning:free',
+        messages: [
+          { role: 'system', content: TOPIC_ROUTER_SYSTEM },
+          {
+            role: 'user',
+            content: buildTopicRouterPrompt(announcement, topics)
+          }
+        ],
+        stream: true
+      }
+    });
+    let raw = '';
+    for await (const chunk of stream) {
+      const delta = chunk.choices[0]?.delta?.content;
+      if (delta) raw += delta;
+    }
+    const topic = parseTopicRoute(raw, topics);
+    if (topic) {
+      console.log(`  Routage : sujet « ${topic.name} » (#${topic.topic_id})`);
+    } else {
+      console.log('  Routage : sujet General (aucun module confirmé)');
+    }
+    return topic;
+  } catch (err) {
+    console.warn(
+      '  Routage : IA indisponible, envoi dans General —',
+      err.response?.data?.error?.message || err.message
+    );
+    return null;
+  }
+}
+
 async function syncAndSendForTargets(targetList) {
   if (!targetList || targetList.length === 0) return 0;
 
@@ -1475,10 +1564,13 @@ async function syncAndSendForTargets(targetList) {
       const previewTitle = String(ad.ai_title || ad.title || ad.id || '')
         .replace(/\s+/g, ' ')
         .slice(0, 90);
+      // Sujet (topic) du forum où publier : module concerné, sinon General.
+      const topic = await routeAnnouncementToTopic(target, ad);
       if (DRY_RUN) {
         console.log(
           `  [DRY_RUN] aurait envoyé "${previewTitle}" ` +
-            `(event_at=${ad.event_at || 'aucun'}) à ${target.title || target.chat_id}`
+            `(event_at=${ad.event_at || 'aucun'}) à ${target.title || target.chat_id} ` +
+            `→ ${topic ? `sujet « ${topic.name} »` : 'sujet General'}`
         );
         continue;
       }
@@ -1488,6 +1580,7 @@ async function syncAndSendForTargets(targetList) {
         parse_mode: 'HTML',
         disable_web_page_preview: true
       };
+      if (topic) payload.message_thread_id = topic.topic_id;
       if (ad.download_url) {
         payload.reply_markup = {
           inline_keyboard: [
@@ -1495,7 +1588,25 @@ async function syncAndSendForTargets(targetList) {
           ]
         };
       }
-      const sent = await tgCall('sendMessage', payload);
+      let sent;
+      let routedTopic = topic;
+      try {
+        sent = await tgCall('sendMessage', payload);
+      } catch (err) {
+        // Le sujet a pu être supprimé/renommé entre-temps : on republie dans
+        // General plutôt que de perdre l'annonce.
+        const description = err?.response?.data?.description || '';
+        if (topic && /thread|topic/i.test(description)) {
+          console.warn(
+            `  Sujet « ${topic.name} » indisponible, envoi dans General — ${description}`
+          );
+          delete payload.message_thread_id;
+          routedTopic = null;
+          sent = await tgCall('sendMessage', payload);
+        } else {
+          throw err;
+        }
+      }
       const messageId = sent?.message_id || null;
       totalSent += 1;
       // `payload.chat_id` peut avoir changé si le groupe est devenu un
@@ -1537,7 +1648,9 @@ async function syncAndSendForTargets(targetList) {
       }
 
       console.log(
-        `Envoyé à ${target.title || target.chat_id} : ${ad.title}${pinned ? ' (épinglé)' : ''}`
+        `Envoyé à ${target.title || target.chat_id} : ${ad.title}` +
+          `${routedTopic ? ` (sujet « ${routedTopic.name} »)` : ' (General)'}` +
+          `${pinned ? ' (épinglé)' : ''}`
       );
       // Espacement pour respecter la limite Telegram (~1 message/seconde par chat).
       await sleep(1100);
