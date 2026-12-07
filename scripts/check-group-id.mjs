@@ -18,7 +18,7 @@ async function tg(method, body) {
 const me = await tg('getMe', {});
 console.log('BOT_ID', me.result?.id);
 
-for (const id of ['-5403191569', '-1005403191569', '-10054031915690']) {
+for (const id of ['-1005862366893', '-5403191569']) {
   const chat = await tg('getChat', { chat_id: id });
   if (chat.ok) {
     console.log(
@@ -28,7 +28,8 @@ for (const id of ['-5403191569', '-1005403191569', '-10054031915690']) {
         id: chat.result.id,
         title: chat.result.title,
         type: chat.result.type,
-        is_forum: chat.result.is_forum
+        is_forum: chat.result.is_forum,
+        permissions: chat.result.permissions
       })
     );
     const member = await tg('getChatMember', {
