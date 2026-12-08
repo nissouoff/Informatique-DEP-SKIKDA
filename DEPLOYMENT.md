@@ -129,6 +129,16 @@ La commande reste limitée au groupe d'essai via `SECGROUPE_CHAT_ID` dans `worke
 
 `DRY_RUN=1` (entrée `dry_run=1` du workflow) lit la photo et journalise les modules **sans créer ni envoyer** quoi que ce soit.
 
+### Routage des annonces vers les sujets
+
+Pour le groupe de test (liste `TOPIC_ROUTING_CHAT_IDS` dans `bot-actions.js`), **avant chaque envoi**, le bot demande au modèle de texte (`topic-router.js`) si l'annonce concerne clairement un des sujets créés par `/secgroupe` :
+
+- si un module est identifié de façon sûre (nom complet, sigle, abréviation, examen/TD/TP/notes de ce module), l'annonce est publiée **dans ce sujet** (`message_thread_id`) ;
+- si l'annonce concerne plusieurs modules, des informations générales, ou en cas de doute, elle est publiée dans **General** ;
+- si l'IA de routage échoue, ou si le sujet a été supprimé entre-temps, l'annonce est publiée dans **General** (jamais perdue).
+
+Le modèle ne renvoie qu'un **numéro de sujet** ; le nom et l'identifiant du topic viennent uniquement de la table `group_topics`, donc il ne peut pas inventer un sujet. Les autres groupes (non forums) ne sont pas concernés.
+
 ### Alerte doublon à l'admin
 
 Quand une demande d'accès (ou de changement de config) concerne une année + un groupe déjà utilisés par **un autre propriétaire**, le message envoyé au développeur ajoute une alerte listant ces groupes, leur propriétaire et leur état (en marche / arrêté). Cela permet de vérifier qu'il ne s'agit pas du même groupe avant d'accepter. Les groupes du demandeur lui-même et les autres groupes ne sont pas listés.
