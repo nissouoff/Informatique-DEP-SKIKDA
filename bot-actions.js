@@ -32,6 +32,11 @@ const PHOTO_MESSAGE_ID = process.env.PHOTO_MESSAGE_ID
   ? Number(process.env.PHOTO_MESSAGE_ID)
   : null;
 const THREAD_ID = process.env.THREAD_ID ? Number(process.env.THREAD_ID) : null;
+const NOTICE_CHAT_ID = process.env.NOTICE_CHAT_ID || '';
+const NOTICE_MESSAGE_ID = process.env.NOTICE_MESSAGE_ID
+  ? Number(process.env.NOTICE_MESSAGE_ID)
+  : null;
+const NOTICE_TEXT = process.env.NOTICE_TEXT || '';
 const ORCAROUTER_API_KEY = process.env.ORCAROUTER_API_KEY || '';
 const ASK_MAX_LENGTH = 500;
 // Mode test privé : génère et enregistre les résumés, mais n'envoie/épingle
@@ -2533,35 +2538,28 @@ async function applyAdminDecision() {
   console.log(`Demande #${REQUEST_ID} : ${status}, notification envoyée.`);
 }
 
-// Récapitulatif de scan lisible : nombre d'annonces + leurs titres. Envoyé
-// dans le groupe seulement quand au moins une annonce vient d'être envoyée.
-async function sendScanRecap(target, items) {
-  if (!items || items.length === 0) return;
-  const lang = normalizeLang(target.lang || LANG);
-  const titles = items
-    .map((item) => String(item.title || '').trim())
-    .filter(Boolean)
-    .map((title) => `• <b>${escapeHtml(title)}</b>`)
-    .join('\n');
-  const text = t(lang, 'scan_done_sent', {
-    count: String(items.length),
-    year: target.annee,
-    groupe: target.groupe,
-    titles: titles || '—'
-  });
-  try {
-    await tgCall('sendMessage', {
-      chat_id: String(target.chat_id),
-      text,
-      parse_mode: 'HTML',
-      disable_web_page_preview: true
-    });
-  } catch (err) {
-    console.log(
-      `Récapitulatif de scan impossible dans ${target.title || target.chat_id} : ` +
-        `${err?.response?.data?.description || err.message}`
-    );
+// Message ponctuel envoyé par un administrateur/développeur via le workflow
+// (mode `notice`). Sert notamment à répondre à un message précis dans un
+// groupe après validation du texte.
+async function sendNotice() {
+  if (!NOTICE_CHAT_ID) throw new Error('NOTICE_CHAT_ID manquant');
+  const text = String(NOTICE_TEXT || '').trim();
+  if (!text) throw new Error('NOTICE_TEXT manquant');
+
+  const payload = {
+    chat_id: String(NOTICE_CHAT_ID),
+    text,
+    parse_mode: 'HTML',
+    disable_web_page_preview: true
+  };
+  if (NOTICE_MESSAGE_ID) {
+    payload.reply_to_message_id = NOTICE_MESSAGE_ID;
+    payload.allow_sending_without_reply = true;
   }
+  const message = await tgCall('sendMessage', payload);
+  console.log(
+    `Notice envoyée dans ${NOTICE_CHAT_ID} (message ${message?.message_id}).`
+  );
 }
 
 async function scrapeForChat() {
@@ -2587,12 +2585,6 @@ async function scrapeForChat() {
 
   const result = await syncAndSendForTargets([target]);
 
-  // Récapitulatif clair, dans le groupe, uniquement si des annonces ont été
-  // envoyées. Sans nouveauté, le bot reste totalement silencieux.
-  if (result && result.items.length) {
-    await sendScanRecap(target, result.items);
-  }
-
   console.log(
     `Scraping terminé pour ${target.title || CHAT_ID}` +
       (result ? ` (${result.total} envoyée(s)).` : '.')
@@ -2605,21 +2597,7 @@ async function scheduledRun() {
     JOIN users u ON u.user_id = tg.owner_user_id
     WHERE tg.active = 1 AND tg.bot_admin = 1 AND u.status = 'approved'
   `);
-  const result = await syncAndSendForTargets(found.rows);
-
-  // Récapitulatif clair par groupe, uniquement là où des annonces viennent
-  // d'être envoyées. Aucun message s'il n'y a rien de nouveau.
-  if (result && result.items.length) {
-    const byChat = new Map();
-    for (const item of result.items) {
-      if (!byChat.has(item.chat_id)) byChat.set(item.chat_id, []);
-      byChat.get(item.chat_id).push(item);
-    }
-    for (const target of found.rows) {
-      const items = byChat.get(String(target.chat_id));
-      if (items && items.length) await sendScanRecap(target, items);
-    }
-  }
+  await syncAndSendForTargets(found.rows);
 
   console.log(`Scraping planifié terminé (${found.rows.length} groupe(s)).`);
 }
@@ -3123,6 +3101,9 @@ async function main() {
       break;
     case 'secgroupe':
       await runSecgroupe();
+      break;
+    case 'notice':
+      await sendNotice();
       break;
     default:
       await scheduledRun();

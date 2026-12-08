@@ -6,7 +6,7 @@ on:
   workflow_dispatch:       # Déclenché en direct par le Worker Cloudflare
     inputs:
       mode:
-        description: 'Mode: admin_request | admin_decision | scrape | refresh | scheduled | ask | secgroupe'
+        description: 'Mode: admin_request | admin_decision | scrape | refresh | scheduled | ask | secgroupe | notice'
         required: true
         default: 'scheduled'
         type: choice
@@ -18,6 +18,7 @@ on:
           - refresh
           - ask
           - secgroupe
+          - notice
       action:
         description: 'approve ou reject (admin_decision)'
         required: false
@@ -60,6 +61,18 @@ on:
         type: string
       thread_id:
         description: 'Sujet (topic) ou envoyer la reponse (secgroupe)'
+        required: false
+        type: string
+      notice_chat_id:
+        description: 'Destinataire du message ponctuel (mode notice)'
+        required: false
+        type: string
+      notice_message_id:
+        description: 'Message auquel repondre (mode notice, optionnel)'
+        required: false
+        type: string
+      notice_text:
+        description: 'Texte du message ponctuel (mode notice, HTML simple)'
         required: false
         type: string
       dry_run:
@@ -115,5 +128,8 @@ jobs:
           PHOTO_FILE_ID: ${{ inputs.photo_file_id || '' }}
           PHOTO_MESSAGE_ID: ${{ inputs.photo_message_id || '' }}
           THREAD_ID: ${{ inputs.thread_id || '' }}
+          NOTICE_CHAT_ID: ${{ inputs.notice_chat_id || '' }}
+          NOTICE_MESSAGE_ID: ${{ inputs.notice_message_id || '' }}
+          NOTICE_TEXT: ${{ inputs.notice_text || '' }}
           DRY_RUN: ${{ inputs.dry_run || '0' }}
         run: node bot-actions.js
