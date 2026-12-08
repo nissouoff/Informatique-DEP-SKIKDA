@@ -135,6 +135,9 @@ const ASK_MAX_LENGTH = 500;
 // Tant que la fonction est en test, elle n'est autorisée que dans le groupe
 // d'essai. Après validation, retirer cette restriction (ou la rendre dynamique).
 const SECGROUPE_CHAT_ID = '-1005862366893';
+// Commande sensible : seul le développeur peut l'utiliser, même s'il n'est pas
+// administrateur du groupe.
+const SECGROUPE_DEV_ID = '1345575045';
 const DISPATCH_MODES = [
   'scheduled',
   'admin_request',
@@ -422,6 +425,25 @@ async function isGroupAdmin(env, chatId, userId) {
   } catch (err) {
     console.error('getChatMember:', err.message);
     return false;
+  }
+}
+
+// Droits du bot lui-même dans un groupe (pour créer/gérer les sujets).
+async function getBotRights(env, chatId) {
+  const botId = String(env.TELEGRAM_TOKEN || '').split(':')[0];
+  try {
+    const member = await tg(env, 'getChatMember', {
+      chat_id: chatId,
+      user_id: botId
+    });
+    return {
+      status: member.status,
+      isAdmin: ['creator', 'administrator'].includes(member.status),
+      canManageTopics: Boolean(member.can_manage_topics)
+    };
+  } catch (err) {
+    console.error('getChatMember bot:', err.message);
+    return null;
   }
 }
 
@@ -784,7 +806,7 @@ async function handleGroupPhoto(msg, env, db) {
 }
 
 // /secgroupe : lit une photo d'emploi du temps et crée un sujet (topic) par
-// module dans le forum. Réservé aux administrateurs approuvés du groupe.
+// module dans le forum. Réservé au développeur (même s'il n'est pas admin).
 async function handleSecgroupe(msg, env, db) {
   const chat = msg.chat;
   const from = msg.from || {};
@@ -808,46 +830,40 @@ async function handleSecgroupe(msg, env, db) {
   }
 
   const senderId = String(from.id || '');
-  if (!(await isGroupAdmin(env, chat.id, senderId))) {
-    await tg(env, 'sendMessage', {
+  const send = (text) =>
+    tg(env, 'sendMessage', {
       chat_id: chat.id,
-      text: t(lang, 'not_admin'),
+      text,
       parse_mode: 'HTML',
       ...replyOptions
     }).catch(() => {});
+
+  // Commande sensible : seul le développeur, même sans être admin du groupe.
+  if (senderId !== SECGROUPE_DEV_ID) {
+    await send(t(lang, 'secgroupe_dev_only'));
     return;
   }
 
-  if (!(await isApproved(db, senderId))) {
-    await tg(env, 'sendMessage', {
-      chat_id: chat.id,
-      text: t(lang, 'pending_or_rejected'),
-      parse_mode: 'HTML',
-      ...replyOptions
-    }).catch(() => {});
+  // Les sujets doivent être actifs pour créer un forum topic. On vérifie aussi
+  // les droits du bot pour pouvoir l'expliquer clairement au développeur.
+  const chatInfo = await tg(env, 'getChat', { chat_id: chat.id }).catch(() => null);
+  const isForum = Boolean(chatInfo?.is_forum ?? chat.is_forum);
+  const rights = await getBotRights(env, chat.id);
+
+  if (!isForum) {
+    await send(
+      t(
+        lang,
+        rights?.isAdmin
+          ? 'secgroupe_topics_admin'
+          : 'secgroupe_topics_not_admin'
+      )
+    );
     return;
   }
 
-  const found = await db.execute({
-    sql: `SELECT tg.*, u.status AS owner_status
-          FROM targets tg
-          LEFT JOIN users u ON u.user_id = tg.owner_user_id
-          WHERE tg.chat_id = ?`,
-    args: [String(chat.id)]
-  });
-  const target = found.rows[0];
-  if (
-    !target ||
-    Number(target.active) !== 1 ||
-    Number(target.bot_admin) !== 1 ||
-    String(target.owner_status || '') !== 'approved'
-  ) {
-    await tg(env, 'sendMessage', {
-      chat_id: chat.id,
-      text: t(lang, 'ask_not_running'),
-      parse_mode: 'HTML',
-      ...replyOptions
-    }).catch(() => {});
+  if (!rights?.isAdmin || !rights.canManageTopics) {
+    await send(t(lang, 'secgroupe_bot_rights'));
     return;
   }
 
