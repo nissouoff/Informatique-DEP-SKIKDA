@@ -141,7 +141,10 @@ const DICT = {
       'Vérifie qu\'il s\'agit bien d\'un autre groupe avant d\'accepter.',
     ask_prompt:
       '❓ <b>Quelle est ta question ?</b>\n' +
-      'Réponds à ce message avec ta question (ou tape <code>/askdepinfo ta question</code>).',
+      'Réponds à ce message avec ta question (ou tape <code>/askdepinfo ta question</code>).\n' +
+      'Tu peux aussi envoyer une <b>photo</b> avec ta question.',
+    ask_photo_question:
+      'Analyse cette photo et dis-moi ce qu\'elle change pour mon groupe (séances, salle, horaire).',
     ask_usage:
       '❓ <b>Utilisation :</b> <code>/askdepinfo ta question</code>\n' +
       'Exemple : <code>/askdepinfo est-ce qu\'on a un TD de gestion de projet demain ?</code>',
@@ -193,6 +196,10 @@ const DICT = {
       '✅ <b>{count} sujet(s) créé(s)</b> à partir de l\'emploi du temps :\n{list}',
     secgroupe_exists:
       'ℹ️ Aucun nouveau sujet : tous les modules de cette photo existent déjà.',
+    secgroupe_saved:
+      '✅ Emploi du temps enregistré ({slots} créneau(x), {modules} module(s)). Aucun nouveau sujet à créer.',
+    secgroupe_saved_created:
+      '✅ Emploi du temps enregistré ({slots} créneau(x)).\n<b>{count} sujet(s) créé(s)</b> :\n{list}',
     command_start_desc: 'Démarrer, statut ou demande d\'accès',
     command_config_desc: 'Changer la promotion et le groupe',
     command_depinfoski_desc: 'Démarrer / relancer le scan des annonces',
@@ -340,7 +347,10 @@ const DICT = {
       'Check that this is really a different group before approving.',
     ask_prompt:
       '❓ <b>What is your question?</b>\n' +
-      'Reply to this message with your question (or type <code>/askdepinfo your question</code>).',
+      'Reply to this message with your question (or type <code>/askdepinfo your question</code>).\n' +
+      'You can also send a <b>photo</b> with your question.',
+    ask_photo_question:
+      'Analyse this photo and tell me what it changes for my group (sessions, room, time).',
     ask_usage:
       '❓ <b>Usage:</b> <code>/askdepinfo your question</code>\n' +
       'Example: <code>/askdepinfo is there a project management tutorial tomorrow?</code>',
@@ -392,6 +402,10 @@ const DICT = {
       '✅ <b>{count} topic(s) created</b> from the timetable:\n{list}',
     secgroupe_exists:
       'ℹ️ No new topic: every module on this photo already exists.',
+    secgroupe_saved:
+      '✅ Timetable saved ({slots} slot(s), {modules} module(s)). No new topics to create.',
+    secgroupe_saved_created:
+      '✅ Timetable saved ({slots} slot(s)).\n<b>{count} topic(s) created</b>:\n{list}',
     command_start_desc: 'Start, status or request access',
     command_config_desc: 'Change year and group',
     command_depinfoski_desc: 'Start / restart announcement scan',
@@ -539,7 +553,10 @@ const DICT = {
       'تأكد من أنها مجموعة مختلفة قبل الموافقة.',
     ask_prompt:
       '❓ <b>ما هو سؤالك؟</b>\n' +
-      'أجب على هذه الرسالة بسؤالك (أو اكتب <code>/askdepinfo سؤالك</code>).',
+      'أجب على هذه الرسالة بسؤالك (أو اكتب <code>/askdepinfo سؤالك</code>).\n' +
+      'يمكنك أيضا إرسال <b>صورة</b> مع سؤالك.',
+    ask_photo_question:
+      'حلل هذه الصورة وأخبرني بما تغيره لمجموعتي (الحصص، القاعة، التوقيت).',
     ask_usage:
       '❓ <b>الاستخدام:</b> <code>/askdepinfo سؤالك</code>\n' +
       'مثال: <code>/askdepinfo هل لدينا حصة أعمال موجهة في تسيير المشاريع غدا؟</code>',
@@ -590,6 +607,10 @@ const DICT = {
       '✅ <b>تم إنشاء {count} موضوع/مواضيع</b> من جدول التوقيت:\n{list}',
     secgroupe_exists:
       'ℹ️ لا يوجد موضوع جديد: كل وحدات هذه الصورة موجودة بالفعل.',
+    secgroupe_saved:
+      '✅ تم حفظ جدول التوقيت ({slots} حصة، {modules} وحدة). لا توجد مواضيع جديدة.',
+    secgroupe_saved_created:
+      '✅ تم حفظ جدول التوقيت ({slots} حصة).\n<b>تم إنشاء {count} موضوع/مواضيع</b>:\n{list}',
     command_start_desc: 'التشغيل أو الحالة أو طلب الوصول',
     command_config_desc: 'تغيير السنة والفوج',
     command_depinfoski_desc: 'تشغيل / إعادة تشغيل فحص الإعلانات',

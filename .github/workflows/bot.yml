@@ -51,11 +51,11 @@ on:
         required: false
         type: string
       photo_file_id:
-        description: 'ID Telegram de la photo (secgroupe)'
+        description: 'ID Telegram de la photo (secgroupe ou askdepinfo)'
         required: false
         type: string
       photo_message_id:
-        description: 'ID du message de la photo (secgroupe)'
+        description: 'ID du message de la photo (secgroupe ou askdepinfo)'
         required: false
         type: string
       thread_id:

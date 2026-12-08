@@ -132,3 +132,12 @@ CREATE TABLE IF NOT EXISTS group_topics (
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (chat_id, topic_id)
 );
+
+-- Emploi du temps extrait par l'IA à partir de la photo envoyée avec /secgroupe.
+-- Lié au groupe : la commande /askdepinfo s'en sert pour répondre aux questions.
+CREATE TABLE IF NOT EXISTS group_timetables (
+  chat_id TEXT PRIMARY KEY,
+  timetable_json TEXT NOT NULL,
+  source_file_id TEXT,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);

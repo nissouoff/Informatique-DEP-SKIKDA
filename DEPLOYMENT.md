@@ -103,16 +103,22 @@ L'annonce de base reste stockée une fois dans `announcements` (contexte de `/as
 
 `/askdepinfo <question>` est ouvert à **tous les membres** des groupes où le bot tourne (pas seulement aux admins).
 
-Si le membre tape `/askdepinfo` **sans question**, le bot répond « Quelle est ta question ? » et il suffit de **répondre à ce message** avec la question : elle est traitée comme un `/askdepinfo`, sans retaper la commande. (Telegram envoie la commande dès qu'on la choisit dans la liste : le bot ne peut pas pré-remplir la zone de saisie, d'où ce système de réponse.)
+Si le membre tape `/askdepinfo` **sans question**, le bot répond « Quelle est ta question ? » et il suffit de **répondre à ce message** avec la question (texte ou **photo**) : elle est traitée comme un `/askdepinfo`, sans retaper la commande. On peut aussi envoyer directement une photo avec `/askdepinfo` en légende, ou joindre une photo à la question. (Telegram envoie la commande dès qu'on la choisit dans la liste : le bot ne peut pas pré-remplir la zone de saisie, d'où ce système de réponse.)
 
 1. Le Worker vérifie que le groupe est actif, que le bot est admin et que le propriétaire approuvé est toujours admin du groupe.
 2. Il pose un **verrou atomique de 60 secondes par groupe** dans la table `ask_locks` : une seule question acceptée par minute et par groupe. Une question refusée (trop longue, hors sujet) ne consomme pas le verrou.
-3. Il envoie immédiatement un message « vivant » (`🤖 <nom>, attends je vérifie dans les annonces…`), puis déclenche le workflow en mode `ask`.
-4. Le workflow refait un scrape en direct + lit les dernières annonces en base, classe la question avec l'IA (`studies`, `developer`, `offtopic`) et répond en citant le message d'origine :
-   - `studies` : réponse **uniquement** à partir des annonces ; si l'info n'y est pas, le bot dit qu'il n'a rien trouvé ;
-   - `developer` : renvoie vers **@anisSarroub** ;
-   - `offtopic` : refus clair et poli.
-5. La réponse est nettoyée (HTML limité à `<b>`, `<i>`, `<code>`, liens supprimés) et la question est limitée à **500 caractères**.
+3. Il envoie immédiatement un message « vivant » (`🤖 <nom>, attends je vérifie…`), puis déclenche le workflow en mode `ask`.
+4. Le workflow **ne fait aucun scrape en direct**. Il combine :
+   - l'**emploi du temps structuré** du groupe, enregistré en JSON par `/secgroupe` dans `group_timetables` (module, type Cours/TD/TP, enseignant, salle, jour, heure) ;
+   - les **dernières annonces déjà en cache** dans la base (les variantes propres au groupe) ;
+   - la **photo éventuelle**, transcrite par un modèle de vision puis traitée comme donnée non fiable.
+5. L'IA répond dans la langue de la question en appliquant ces priorités :
+   - les **TD et TP** sont prioritaires et obligatoires ; les **Cours** ont une influence faible ;
+   - une annonce qui annule, reporte ou change une séance, une salle ou une heure **remplace** l'emploi du temps pour la date concernée, avec une annonce professionnelle et détaillée (ancienne et nouvelle information) ;
+   - elle n'invente jamais de module, prof, salle, heure ou date, ne présente pas une annonce passée comme une nouveauté et ne transforme pas un événement annulé/reporté en rappel ;
+   - si l'emploi du temps répond sans annonce contraire, la réponse s'appuie dessus en précisant que c'est le programme prévu ;
+   - si aucune source ne contient l'information, le bot répond qu'il n'a rien trouvé.
+6. La réponse est nettoyée (HTML limité à `<b>`, `<i>`, `<code>`, liens supprimés) et la question est limitée à **500 caractères**.
 
 Le mode `ask` a sa **propre concurrence** (`depinfo-<chat_id>`) : les questions de groupes différents ne se bloquent pas et ne retardent pas le scan horaire.
 

@@ -127,6 +127,12 @@ const SCHEMA_STATEMENTS = [
     module TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (chat_id, topic_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS group_timetables (
+    chat_id TEXT PRIMARY KEY,
+    timetable_json TEXT NOT NULL,
+    source_file_id TEXT,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
   )`
 ];
 
@@ -944,7 +950,8 @@ function askQuestionFromText(text) {
 
 // /askdepinfo : ouvert à tous les membres du groupe. La question est traitée
 // immédiatement par le Worker (message « vivant » + verrou de 60 s), puis le
-// vrai travail (scraping + IA) est fait par le workflow GitHub en mode `ask`.
+// vrai travail (emploi du temps + annonces en cache + IA) est fait par le
+// workflow GitHub en mode `ask`. Une photo peut accompagner la question.
 async function handleAskDepinfo(msg, env, db) {
   const chat = msg.chat;
   const from = msg.from || {};
@@ -955,7 +962,10 @@ async function handleAskDepinfo(msg, env, db) {
   if (!senderId) return;
 
   const lang = langOf(from);
-  const question = askQuestionFromText(msg.text);
+  const question = askQuestionFromText(msg.text || msg.caption);
+  const photo = pickLargestPhoto(msg.photo);
+  const photoFileId = photo ? String(photo.file_id) : '';
+  const photoMessageId = photo ? String(msg.message_id) : '';
   const displayName =
     [from.first_name, from.last_name].filter(Boolean).join(' ') ||
     from.username ||
@@ -983,7 +993,7 @@ async function handleAskDepinfo(msg, env, db) {
     return;
   }
 
-  if (!question) {
+  if (!question && !photoFileId) {
     // Telegram envoie la commande dès qu'on la tape dans la liste : on invite
     // l'utilisateur à répondre à ce message, ce qui évite de retaper la
     // commande (le bot ne peut pas pré-remplir la zone de saisie).
@@ -1073,6 +1083,8 @@ async function handleAskDepinfo(msg, env, db) {
       user_name: displayName,
       question,
       question_message_id: String(msg.message_id),
+      photo_file_id: photoFileId,
+      photo_message_id: photoMessageId,
       lang
     });
   } catch (err) {
@@ -1097,8 +1109,9 @@ async function handleAskPromptReply(msg, env, db) {
   if (!msg.from || msg.from.is_bot) return;
   const reply = msg.reply_to_message;
   if (!reply || !reply.from?.is_bot) return;
-  const text = String(msg.text || '').trim();
-  if (!text) return;
+  const text = String(msg.text || msg.caption || '').trim();
+  const hasPhoto = Boolean(pickLargestPhoto(msg.photo));
+  if (!text && !hasPhoto) return;
 
   const chatId = String(msg.chat.id);
   const userId = String(msg.from.id);
@@ -1120,7 +1133,14 @@ async function handleAskPromptReply(msg, env, db) {
 
   // On réutilise exactement le flux /askdepinfo (verrou 60 s, message vivant,
   // workflow ask) en préfixant le texte de la commande.
-  await handleAskDepinfo({ ...msg, text: `/askdepinfo ${text}` }, env, db);
+  await handleAskDepinfo(
+    {
+      ...msg,
+      text: text ? `/askdepinfo ${text}` : '/askdepinfo'
+    },
+    env,
+    db
+  );
 }
 
 async function handlePrivateMessage(msg, env, db) {
@@ -1387,13 +1407,23 @@ async function handleUpdate(update, env) {
     if (msg.photo) {
       // Une photo est mémorisée pour le prochain /secgroupe de ce membre.
       await handleGroupPhoto(msg, env, db);
-      // /secgroupe peut aussi être envoyé directement en légende de la photo.
       const captionCommand = String(msg.caption || '')
         .trim()
         .split(/\s+/)[0]
         .toLowerCase();
-      if (msg.chat.type !== 'private' && /^\/secgroupe(@\w+)?$/.test(captionCommand)) {
-        await handleSecgroupe(msg, env, db);
+      if (msg.chat.type !== 'private') {
+        if (/^\/secgroupe(@\w+)?$/.test(captionCommand)) {
+          // /secgroupe peut être envoyé directement en légende de la photo.
+          await handleSecgroupe(msg, env, db);
+          return;
+        }
+        if (/^\/askdepinfo(@\w+)?$/.test(captionCommand)) {
+          // /askdepinfo avec une photo en légende : la photo accompagne la question.
+          await handleAskDepinfo(msg, env, db);
+          return;
+        }
+        // Photo envoyée en réponse à l'invite « Quelle est ta question ? ».
+        await handleAskPromptReply(msg, env, db);
       }
     }
     return;
