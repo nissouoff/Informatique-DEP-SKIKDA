@@ -1276,7 +1276,8 @@ async function ensureVariantsForConfig(cfg, baseItems) {
   );
 
   const candidates = baseItems.filter((item) =>
-    isAnnouncementRelevant(item, cfg)
+    isAnnouncementRelevant(item, cfg) &&
+    !String(item.hash || '').startsWith('selftest-')
   );
   const targetLang = normalizeLang(cfg.lang || LANG);
   // Une variante de secours (IA indisponible) ou une annonce que l'IA avait
@@ -1524,6 +1525,7 @@ async function syncAndSendForTargets(targetList) {
         JOIN announcement_variants v
           ON v.hash = a.hash AND v.section = ? AND v.groupe = ?
         WHERE a.annee = ? AND v.is_relevant = 1
+          AND a.hash NOT LIKE 'selftest-%'
           AND NOT EXISTS (
             SELECT 1 FROM deliveries d
             WHERE d.announcement_id = a.id AND d.chat_id = ?
