@@ -2925,6 +2925,19 @@ Réponds UNIQUEMENT avec un objet JSON valide : {"answer":"..."}
   return '';
 }
 
+// Telegram refuse les messages > 4096 caractères. On coupe proprement : de
+// préférence à la fin d'une ligne, jamais au milieu d'une balise HTML.
+function sliceTelegramHtml(text, limit = 4000) {
+  const value = String(text || '');
+  if (value.length <= limit) return value;
+  let cut = value.slice(0, limit);
+  const lastBreak = cut.lastIndexOf('\n');
+  if (lastBreak > limit * 0.6) cut = cut.slice(0, lastBreak);
+  const lastOpen = cut.lastIndexOf('<');
+  if (lastOpen > cut.lastIndexOf('>')) cut = cut.slice(0, lastOpen);
+  return cut.trimEnd();
+}
+
 async function sendDailySummary(target, timetable) {
   const lang = normalizeLang(target.lang || LANG);
   const tomorrow = tomorrowInfo();
@@ -2959,13 +2972,13 @@ async function sendDailySummary(target, timetable) {
   }
   if (!body) body = buildDeterministicDailyBody(slots, announcements, lang);
 
-  const text = [
-    t(lang, 'daily_title', { date: formatDateLabel(tomorrow.date, lang) }),
-    body,
-    t(lang, 'daily_footer')
-  ]
-    .join('\n\n')
-    .slice(0, 4000);
+  const text = sliceTelegramHtml(
+    [
+      t(lang, 'daily_title', { date: formatDateLabel(tomorrow.date, lang) }),
+      body,
+      t(lang, 'daily_footer')
+    ].join('\n\n')
+  );
 
   if (DRY_RUN) {
     console.log(
