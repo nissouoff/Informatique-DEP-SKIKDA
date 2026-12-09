@@ -294,8 +294,11 @@ function extractGroups(text) {
   const groups = new Set();
   // « groupes », « groups », « فوج », « الأفواج », « الافواج »... + séparateurs
   // variés (espaces, points, virgules arabes) : « الأفواج 1 . 2. 3. 6.8.9 ».
+  // Les formes préfixées (للفوج, بالفوج, والفوج...) sont des tournures très
+  // courantes en arabe : sans elles, « حصة للفوج 2 » n'était pas reconnue comme
+  // visant le groupe 2 et l'annonce partait à tort vers les autres groupes.
   const groupPattern =
-    /(?<![\u0600-\u06FF])(?:groupes?|groups?|أفواج|الأفواج|الافواج|افواج|فواج|فوج|الفوج|الفوجين)\s*([0-9\s.,،,&etو|àa\-–/;]+)/gi;
+    /(?<![\u0600-\u06FF])(?:groupes?|groups?|للأفواج|بالأفواج|والأفواج|للفوجين|للفوج|بالفوجين|بالفوج|والفوجين|والفوج|كالفوجين|كالفوج|أفواج|الأفواج|الافواج|افواج|فواج|الفوجين|الفوج|فوجين|فوج)\s*([0-9\s.,،,&etو|àa\-–/;]+)/gi;
   let m;
   while ((m = groupPattern.exec(normalized))) {
     for (const n of m[1].match(/\d{1,2}/g) || []) {
@@ -509,7 +512,7 @@ async function scrapeByYear(annee, timeout = 45000) {
 function splitAnnouncementSegments(text) {
   const normalized = String(text || '').replace(/\r\n?/g, '\n');
   const groupStart =
-    /(?<![\u0600-\u06FF])(?:groupes?|groups?|أفواج|الأفواج|الافواج|افواج|فواج|فوج|الفوج|الفوجين|\bG)\s*0?\d{1,2}\b/gi;
+    /(?<![\u0600-\u06FF])(?:groupes?|groups?|للأفواج|بالأفواج|والأفواج|للفوجين|للفوج|بالفوجين|بالفوج|والفوجين|والفوج|كالفوجين|كالفوج|أفواج|الأفواج|الافواج|افواج|فواج|الفوجين|الفوج|فوجين|فوج|\bG)\s*0?\d{1,2}\b/gi;
   let prepared = '';
   let last = 0;
   let m;
