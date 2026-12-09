@@ -171,16 +171,10 @@ const DICT = {
       '⚠️ Je n\'arrive pas à répondre pour le moment. Réessaie plus tard ou contacte <b>@anisSarroub</b>.',
     secgroupe_dev_only:
       '🔒 <b>Commande réservée au développeur.</b>\nSeul le développeur du bot peut utiliser <code>/secgroupe</code>.',
-    secgroupe_topics_admin:
-      '⚙️ <b>Les sujets ne sont pas activés dans ce groupe.</b>\n' +
-      'Le bot est bien administrateur, mais Telegram ne permet pas à un bot d\'activer l\'option « Sujets » à ta place.\n' +
-      'Active <b>Sujets</b> dans les paramètres du groupe, puis relance <code>/secgroupe</code>.',
-    secgroupe_topics_not_admin:
-      '⚙️ <b>Impossible de créer les sujets.</b>\n' +
-      'Mets le bot <b>administrateur</b> avec le droit <b>Gérer les sujets</b>, active l\'option <b>Sujets</b> dans les paramètres du groupe, puis relance <code>/secgroupe</code>.',
-    secgroupe_bot_rights:
-      '⚙️ <b>Le bot ne peut pas gérer les sujets.</b>\n' +
-      'Mets-le <b>administrateur</b> avec le droit <b>Gérer les sujets</b>, puis relance <code>/secgroupe</code>.',
+    secgroupe_topics_skipped:
+      '⚙️ <b>Les sujets ne sont pas disponibles dans ce groupe.</b>\n' +
+      'L\'emploi du temps va quand même être enregistré : il servira à <code>/askdepinfo</code> et au résumé du soir. Aucun sujet par module ne sera créé.\n' +
+      'Pour les créer : active <b>Sujets</b> et donne au bot le droit <b>Gérer les sujets</b>, puis relance <code>/secgroupe</code>.',
     secgroupe_need_photo:
       '📸 Envoie d\'abord une <b>photo de l\'emploi du temps</b>, puis tape <code>/secgroupe</code> (ou réponds à la photo avec <code>/secgroupe</code>).',
     secgroupe_working: '📸 <b>J\'analyse l\'emploi du temps…</b>',
@@ -387,16 +381,10 @@ const DICT = {
       '⚠️ I can\'t answer right now. Please try again later or contact <b>@anisSarroub</b>.',
     secgroupe_dev_only:
       '🔒 <b>Developer-only command.</b>\nOnly the bot developer can use <code>/secgroupe</code>.',
-    secgroupe_topics_admin:
-      '⚙️ <b>Topics are not enabled in this group.</b>\n' +
-      'The bot is an administrator, but Telegram does not allow a bot to enable the “Topics” option for you.\n' +
-      'Enable <b>Topics</b> in the group settings, then run <code>/secgroupe</code> again.',
-    secgroupe_topics_not_admin:
-      '⚙️ <b>Cannot create topics.</b>\n' +
-      'Make the bot an <b>administrator</b> with the <b>Manage topics</b> right, enable <b>Topics</b> in the group settings, then run <code>/secgroupe</code> again.',
-    secgroupe_bot_rights:
-      '⚙️ <b>The bot cannot manage topics.</b>\n' +
-      'Make it an <b>administrator</b> with the <b>Manage topics</b> right, then run <code>/secgroupe</code> again.',
+    secgroupe_topics_skipped:
+      '⚙️ <b>Topics are not available in this group.</b>\n' +
+      'The timetable will still be saved: it is used by <code>/askdepinfo</code> and by the evening summary. No module topic will be created.\n' +
+      'To create them: enable <b>Topics</b> and give the bot the <b>Manage topics</b> right, then run <code>/secgroupe</code> again.',
     secgroupe_need_photo:
       '📸 First send a <b>photo of the timetable</b>, then type <code>/secgroupe</code> (or reply to the photo with <code>/secgroupe</code>).',
     secgroupe_working: '📸 <b>I\'m reading the timetable…</b>',
@@ -603,16 +591,10 @@ const DICT = {
       '⚠️ لا أستطيع الإجابة حاليا. أعد المحاولة لاحقا أو تواصل مع <b>@anisSarroub</b>.',
     secgroupe_dev_only:
       '🔒 <b>الأمر مخصص للمطور فقط.</b>\nلا يمكن إلا لمطور البوت استخدام <code>/secgroupe</code>.',
-    secgroupe_topics_admin:
-      '⚙️ <b>المواضيع غير مفعّلة في هذه المجموعة.</b>\n' +
-      'البوت مسؤول بالفعل، لكن Telegram لا يسمح للبوت بتفعيل خيار «المواضيع» بدلا عنك.\n' +
-      'فعّل <b>المواضيع</b> في إعدادات المجموعة، ثم أعد تنفيذ <code>/secgroupe</code>.',
-    secgroupe_topics_not_admin:
-      '⚙️ <b>لا يمكن إنشاء المواضيع.</b>\n' +
-      'اجعل البوت <b>مسؤولا</b> بصلاحية <b>إدارة المواضيع</b>، فعّل خيار <b>المواضيع</b> في إعدادات المجموعة، ثم أعد تنفيذ <code>/secgroupe</code>.',
-    secgroupe_bot_rights:
-      '⚙️ <b>لا يستطيع البوت إدارة المواضيع.</b>\n' +
-      'اجعله <b>مسؤولا</b> بصلاحية <b>إدارة المواضيع</b>، ثم أعد تنفيذ <code>/secgroupe</code>.',
+    secgroupe_topics_skipped:
+      '⚙️ <b>المواضيع غير متوفرة في هذه المجموعة.</b>\n' +
+      'سيتم حفظ جدول التوقيت على أي حال: سيُستعمل في <code>/askdepinfo</code> وفي ملخص المساء. لن يُنشأ أي موضوع للوحدات.\n' +
+      'لإنشائها: فعّل <b>المواضيع</b> وامنح البوت صلاحية <b>إدارة المواضيع</b>، ثم أعد تنفيذ <code>/secgroupe</code>.',
     secgroupe_need_photo:
       '📸 أرسل أولا <b>صورة جدول التوقيت</b> ثم اكتب <code>/secgroupe</code> (أو رد على الصورة بـ <code>/secgroupe</code>).',
     secgroupe_working: '📸 <b>أقوم بتحليل جدول التوقيت…</b>',

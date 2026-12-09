@@ -64,6 +64,10 @@ on:
         description: 'Sujet (topic) ou envoyer la reponse (secgroupe)'
         required: false
         type: string
+      topics:
+        description: "Creer les sujets de module (secgroupe) : 1 = oui, 0 = non"
+        required: false
+        type: string
       notice_chat_id:
         description: 'Destinataire du message ponctuel (mode notice)'
         required: false
@@ -133,6 +137,7 @@ jobs:
           PHOTO_FILE_ID: ${{ inputs.photo_file_id || '' }}
           PHOTO_MESSAGE_ID: ${{ inputs.photo_message_id || '' }}
           THREAD_ID: ${{ inputs.thread_id || '' }}
+          TOPICS: ${{ inputs.topics || '1' }}
           NOTICE_CHAT_ID: ${{ inputs.notice_chat_id || '' }}
           NOTICE_MESSAGE_ID: ${{ inputs.notice_message_id || '' }}
           NOTICE_TEXT: ${{ inputs.notice_text || '' }}

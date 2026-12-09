@@ -860,27 +860,17 @@ async function handleSecgroupe(msg, env, db) {
     return;
   }
 
-  // Les sujets doivent être actifs pour créer un forum topic. On vérifie aussi
-  // les droits du bot pour pouvoir l'expliquer clairement au développeur.
+  // Les sujets sont optionnels : l'emploi du temps est enregistré dans tous les
+  // cas (il sert à /askdepinfo et au résumé du soir). Si le forum ou les droits
+  // manquent, on prévient le développeur et on saute seulement la création des
+  // sujets, car Telegram interdit à un bot d'activer l'option « Sujets ».
   const chatInfo = await tg(env, 'getChat', { chat_id: chat.id }).catch(() => null);
   const isForum = Boolean(chatInfo?.is_forum ?? chat.is_forum);
   const rights = await getBotRights(env, chat.id);
+  const canCreateTopics = isForum && Boolean(rights?.isAdmin) && Boolean(rights?.canManageTopics);
 
-  if (!isForum) {
-    await send(
-      t(
-        lang,
-        rights?.isAdmin
-          ? 'secgroupe_topics_admin'
-          : 'secgroupe_topics_not_admin'
-      )
-    );
-    return;
-  }
-
-  if (!rights?.isAdmin || !rights.canManageTopics) {
-    await send(t(lang, 'secgroupe_bot_rights'));
-    return;
+  if (!canCreateTopics) {
+    await send(t(lang, 'secgroupe_topics_skipped'));
   }
 
   // Priorité à la photo à laquelle la commande répond, puis à la photo
@@ -934,6 +924,7 @@ async function handleSecgroupe(msg, env, db) {
       photo_file_id: String(photo.file_id),
       photo_message_id: String(photoMessageId || ''),
       thread_id: threadId ? String(threadId) : '',
+      topics: canCreateTopics ? '1' : '0',
       lang,
       user_name:
         [from.first_name, from.last_name].filter(Boolean).join(' ') ||

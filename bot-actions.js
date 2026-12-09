@@ -45,6 +45,9 @@ const DRY_RUN = process.env.DRY_RUN === '1';
 // Test du résumé quotidien : en dry run uniquement, permet de simuler la date
 // du « lendemain » (AAAA-MM-JJ) pour vérifier le rendu avec de vraies séances.
 const DAILY_DATE = process.env.DAILY_DATE || '';
+// /secgroupe sans sujets : l'emploi du temps est enregistré quand même, mais
+// aucun sujet de module n'est créé (forum désactivé ou droits manquants).
+const CREATE_TOPICS = process.env.TOPICS !== '0';
 // Groupes où les annonces sont routées vers les sujets créés par /secgroupe.
 // (Pour l'instant, uniquement le groupe de test.)
 const TOPIC_ROUTING_CHAT_IDS = new Set(['-1005862366893']);
@@ -3563,7 +3566,11 @@ async function runSecgroupe() {
     }
 
     const created = [];
-    for (const name of missing) {
+    const missingToCreate = CREATE_TOPICS ? missing : [];
+    if (!CREATE_TOPICS) {
+      console.log('Création des sujets ignorée (forum/droits indisponibles).');
+    }
+    for (const name of missingToCreate) {
       const key = normalizeModuleKey(name);
       known.add(key);
       try {
