@@ -957,8 +957,9 @@ async function handleGroupPhoto(msg, env, db) {
 }
 
 // /secgroupe : lit une photo d'emploi du temps et crée un sujet (topic) par
-// module dans le forum. Réservé au développeur (même s'il n'est pas admin),
-// utilisable dans n'importe quel groupe où le bot est présent.
+// module dans le forum. Réservé aux administrateurs du groupe (et au
+// développeur, même s'il n'est pas admin), utilisable dans n'importe quel
+// groupe où le bot est présent.
 async function handleSecgroupe(msg, env, db) {
   const chat = msg.chat;
   const from = msg.from || {};
@@ -980,9 +981,10 @@ async function handleSecgroupe(msg, env, db) {
       ...replyOptions
     }).catch(() => {});
 
-  // Commande sensible : seul le développeur, même sans être admin du groupe.
-  if (senderId !== DEV_USER_ID) {
-    await send(t(lang, 'secgroupe_dev_only'));
+  // Commande sensible : réservée aux administrateurs du groupe (et au
+  // développeur, même sans être admin, tant que le bot est admin).
+  if (!(await canManageGroup(env, chat.id, senderId))) {
+    await send(t(lang, 'not_admin'));
     return;
   }
 

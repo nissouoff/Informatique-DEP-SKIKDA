@@ -137,9 +137,9 @@ Le mode `ask` a sa **propre concurrence** (`depinfo-<chat_id>`) : les questions 
 
 ### `/secgroupe` (sujets du forum à partir de l'emploi du temps)
 
-Dans un groupe transformé en **forum**, le **développeur** (`SECGROUPE_DEV_ID = 1345575045`) envoie une **photo de l'emploi du temps**, puis tape `/secgroupe` (ou répond à la photo avec `/secgroupe`, ou met la commande en légende de la photo). La dernière photo envoyée par ce membre est mémorisée 30 minutes dans `pending_photos`.
+Dans un groupe transformé en **forum**, un **administrateur du groupe** (ou le développeur `DEV_USER_ID = 1345575045`, même sans être admin) envoie une **photo de l'emploi du temps**, puis tape `/secgroupe` (ou répond à la photo avec `/secgroupe`, ou met la commande en légende de la photo). La dernière photo envoyée par ce membre est mémorisée 30 minutes dans `pending_photos`.
 
-La commande est **réservée au développeur**, même s'il n'est ni administrateur ni utilisateur approuvé du groupe. Les autres membres reçoivent un refus. Elle fonctionne dans **n'importe quel groupe** où le bot est présent : le développeur l'utilise groupe par groupe pour enregistrer l'emploi du temps de chaque groupe de classe (la commande n'apparaît que pour les administrateurs du groupe dans la liste Telegram).
+La commande est **réservée aux administrateurs du groupe** (et au développeur, même s'il n'est ni administrateur ni utilisateur approuvé du groupe, tant que le bot est admin). Les autres membres reçoivent un refus. Elle fonctionne dans **n'importe quel groupe** où le bot est présent : chaque groupe de classe peut enregistrer son propre emploi du temps (la commande apparaît pour les administrateurs du groupe dans la liste Telegram).
 
 1. Le Worker vérifie si les **sujets sont actifs** (`is_forum`) et si le bot est admin avec le droit **Gérer les sujets**. Les sujets sont **optionnels** : s'ils manquent, Telegram n'autorise pas un bot à activer l'option « Sujets » lui-même, donc le bot prévient le développeur, **enregistre quand même l'emploi du temps** (utilisé par `/askdepinfo` et le résumé du soir) et saute seulement la création des sujets de module.
 2. Il déclenche le workflow en mode `secgroupe`.
