@@ -144,11 +144,10 @@ const SCHEMA_STATEMENTS = [
 
 const ASK_COOLDOWN_SECONDS = 60;
 const ASK_MAX_LENGTH = 500;
-// Commande sensible : seul le développeur peut l'utiliser, même s'il n'est pas
-// administrateur du groupe. Il peut ainsi enregistrer l'emploi du temps de
-// chaque groupe de classe un par un (le résumé du soir n'est envoyé qu'aux
-// groupes qui en ont un).
-const SECGROUPE_DEV_ID = '1345575045';
+// Développeur du bot : il peut exécuter les commandes de groupe même s'il n'est
+// pas administrateur, à condition que le bot soit administrateur du groupe. Il
+// enregistre aussi l'emploi du temps de chaque groupe de classe.
+const DEV_USER_ID = '1345575045';
 const DISPATCH_MODES = [
   'scheduled',
   'daily',
@@ -453,6 +452,16 @@ async function isGroupAdmin(env, chatId, userId) {
   }
 }
 
+// Le développeur peut gérer le groupe même s'il n'en est pas administrateur,
+// à condition que le bot soit lui-même administrateur.
+async function canManageGroup(env, chatId, userId) {
+  if (String(userId) === DEV_USER_ID) {
+    const botRights = await getBotRights(env, chatId);
+    if (botRights?.isAdmin) return true;
+  }
+  return isGroupAdmin(env, chatId, userId);
+}
+
 // Droits du bot lui-même dans un groupe (pour créer/gérer les sujets).
 async function getBotRights(env, chatId) {
   const botId = String(env.TELEGRAM_TOKEN || '').split(':')[0];
@@ -464,7 +473,8 @@ async function getBotRights(env, chatId) {
     return {
       status: member.status,
       isAdmin: ['creator', 'administrator'].includes(member.status),
-      canManageTopics: Boolean(member.can_manage_topics)
+      canManageTopics: Boolean(member.can_manage_topics),
+      canPromoteMembers: Boolean(member.can_promote_members)
     };
   } catch (err) {
     console.error('getChatMember bot:', err.message);
@@ -674,7 +684,8 @@ async function handleDepinfo(msg, env, db) {
   const senderId = String(from.id || chat.id);
   const lang = langOf(from);
 
-  if (!(await isGroupAdmin(env, chat.id, senderId))) {
+  const isDev = senderId === DEV_USER_ID;
+  if (!(await canManageGroup(env, chat.id, senderId))) {
     await tg(env, 'sendMessage', {
       chat_id: chat.id,
       text: t(lang, 'not_admin'),
@@ -684,8 +695,9 @@ async function handleDepinfo(msg, env, db) {
   }
 
   // Tant que la demande de l'utilisateur n'est pas acceptée, aucune commande
-  // ne peut démarrer le bot, même s'il a été ajouté admin au groupe.
-  if (!(await isApproved(db, senderId))) {
+  // ne peut démarrer le bot, même s'il a été ajouté admin au groupe. Le
+  // développeur est dispensé de cette demande.
+  if (!isDev && !(await isApproved(db, senderId))) {
     await tg(env, 'sendMessage', {
       chat_id: chat.id,
       text: t(lang, 'pending_or_rejected'),
@@ -733,12 +745,21 @@ async function handleDepinfo(msg, env, db) {
   }
 
   if (Number(row.bot_admin) !== 1) {
-    await tg(env, 'sendMessage', {
-      chat_id: chat.id,
-      text: t(lang, 'bot_not_admin'),
-      parse_mode: 'HTML'
-    }).catch(() => {});
-    return;
+    // L'état local peut être en retard (événement my_chat_member manqué) :
+    // on vérifie en direct que le bot est bien administrateur.
+    const botRights = await getBotRights(env, chat.id);
+    if (!botRights?.isAdmin) {
+      await tg(env, 'sendMessage', {
+        chat_id: chat.id,
+        text: t(lang, 'bot_not_admin'),
+        parse_mode: 'HTML'
+      }).catch(() => {});
+      return;
+    }
+    await db.execute({
+      sql: 'UPDATE targets SET bot_admin = 1 WHERE chat_id = ?',
+      args: [String(chat.id)]
+    });
   }
 
   const wasActive = Number(row.active) === 1;
@@ -764,7 +785,7 @@ async function handleStopDepinfo(msg, env, db) {
   const senderId = String(from.id || chat.id);
   const lang = langOf(from);
 
-  if (!(await isGroupAdmin(env, chat.id, senderId))) {
+  if (!(await canManageGroup(env, chat.id, senderId))) {
     await tg(env, 'sendMessage', {
       chat_id: chat.id,
       text: t(lang, 'not_admin'),
@@ -797,6 +818,111 @@ async function handleStopDepinfo(msg, env, db) {
     text: t(lang, 'stopped'),
     parse_mode: 'HTML'
   }).catch(() => {});
+}
+
+// Droits accordés par /setadmin : administrateur classique, sans le droit de
+// nommer d'autres administrateurs (pour éviter les promotions en cascade).
+const SETADMIN_RIGHTS = {
+  can_manage_chat: true,
+  can_change_info: true,
+  can_delete_messages: true,
+  can_invite_users: true,
+  can_restrict_members: true,
+  can_pin_messages: true,
+  can_promote_members: false,
+  can_manage_video_chats: true,
+  can_manage_topics: true
+};
+
+// Cible de /setadmin : l'argument texte, ou l'auteur du message auquel on
+// répond. Renvoie l'ID Telegram sous forme de chaîne, ou null.
+function parseSetAdminTarget(msg) {
+  const explicit = String(msg.text || '').trim().split(/\s+/)[1] || '';
+  const replyUser = msg.reply_to_message?.from;
+  const raw =
+    explicit || (replyUser && !replyUser.is_bot ? String(replyUser.id) : '');
+  return /^\d{5,20}$/.test(raw) ? raw : null;
+}
+
+// /setadmin <id> : promeut un membre administrateur du groupe. Utilisable par
+// un administrateur du groupe ou par le développeur (si le bot est admin avec
+// le droit « Ajouter des administrateurs »).
+async function handleSetAdmin(msg, env) {
+  const chat = msg.chat;
+  const from = msg.from || {};
+  if (!['group', 'supergroup'].includes(chat.type)) return;
+  if (from.is_bot) return;
+
+  const lang = langOf(from);
+  const send = (text) =>
+    tg(env, 'sendMessage', {
+      chat_id: chat.id,
+      text,
+      parse_mode: 'HTML'
+    }).catch(() => {});
+
+  const senderId = String(from.id || '');
+  if (!(await canManageGroup(env, chat.id, senderId))) {
+    await send(t(lang, 'not_admin'));
+    return;
+  }
+
+  const targetId = parseSetAdminTarget(msg);
+  if (!targetId) {
+    await send(t(lang, 'setadmin_usage'));
+    return;
+  }
+
+  const rights = await getBotRights(env, chat.id);
+  if (!rights?.isAdmin) {
+    await send(t(lang, 'setadmin_bot_not_admin'));
+    return;
+  }
+  if (!rights.canPromoteMembers) {
+    await send(t(lang, 'setadmin_no_right'));
+    return;
+  }
+
+  let name = targetId;
+  try {
+    const member = await tg(env, 'getChatMember', {
+      chat_id: chat.id,
+      user_id: targetId
+    });
+    name =
+      [member.user?.first_name, member.user?.last_name]
+        .filter(Boolean)
+        .join(' ') ||
+      member.user?.username ||
+      targetId;
+    if (['creator', 'administrator'].includes(member.status)) {
+      await send(t(lang, 'setadmin_already', { name: escapeHtml(name) }));
+      return;
+    }
+  } catch (err) {
+    console.warn('setadmin getChatMember:', err.message);
+    await send(t(lang, 'setadmin_not_member'));
+    return;
+  }
+
+  try {
+    await tg(env, 'promoteChatMember', {
+      chat_id: chat.id,
+      user_id: targetId,
+      ...SETADMIN_RIGHTS
+    });
+    await send(t(lang, 'setadmin_ok', { name: escapeHtml(name) }));
+    console.log(
+      `setadmin: ${targetId} promu administrateur de ${chat.id} par ${senderId}.`
+    );
+  } catch (err) {
+    console.error('setadmin promote:', err.message);
+    await send(
+      t(lang, 'setadmin_failed', {
+        error: escapeHtml(String(err.message || '').slice(0, 200))
+      })
+    );
+  }
 }
 
 function pickLargestPhoto(photos) {
@@ -855,7 +981,7 @@ async function handleSecgroupe(msg, env, db) {
     }).catch(() => {});
 
   // Commande sensible : seul le développeur, même sans être admin du groupe.
-  if (senderId !== SECGROUPE_DEV_ID) {
+  if (senderId !== DEV_USER_ID) {
     await send(t(lang, 'secgroupe_dev_only'));
     return;
   }
@@ -1438,6 +1564,8 @@ async function handleUpdate(update, env) {
       await handleDepinfo(msg, env, db);
     } else if (/^\/stopdepinfo(@\w+)?$/.test(command)) {
       await handleStopDepinfo(msg, env, db);
+    } else if (/^\/setadmin(@\w+)?$/.test(command)) {
+      await handleSetAdmin(msg, env);
     } else if (/^\/askdepinfo(@\w+)?$/.test(command)) {
       await handleAskDepinfo(msg, env, db);
     } else if (/^\/secgroupe(@\w+)?$/.test(command)) {
@@ -1566,6 +1694,10 @@ export default {
             {
               command: 'secgroupe',
               description: t(lang, 'command_secgroupe_desc')
+            },
+            {
+              command: 'setadmin',
+              description: t(lang, 'command_setadmin_desc')
             }
           ]
         );

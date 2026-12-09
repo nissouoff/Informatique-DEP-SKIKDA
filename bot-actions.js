@@ -48,9 +48,6 @@ const DAILY_DATE = process.env.DAILY_DATE || '';
 // /secgroupe sans sujets : l'emploi du temps est enregistré quand même, mais
 // aucun sujet de module n'est créé (forum désactivé ou droits manquants).
 const CREATE_TOPICS = process.env.TOPICS !== '0';
-// Groupes où les annonces sont routées vers les sujets créés par /secgroupe.
-// (Pour l'instant, uniquement le groupe de test.)
-const TOPIC_ROUTING_CHAT_IDS = new Set(['-1005862366893']);
 
 if (!TELEGRAM_TOKEN || !OPENROUTER_API_KEY) {
   throw new Error('Variables TELEGRAM_TOKEN et OPENROUTER_API_KEY manquantes.');
@@ -1432,7 +1429,9 @@ function applyVariant(row) {
 }
 
 // ---------------------------------------------------------------------------
-// Routage d'une annonce vers le sujet du module concerné (forum de test).
+// Routage d'une annonce vers le sujet du module concerné. Généralisé à tous
+// les groupes : le routage ne s'active que si le groupe possède des sujets
+// créés par /secgroupe (table group_topics).
 // ---------------------------------------------------------------------------
 
 const forumTopicsCache = new Map();
@@ -1469,7 +1468,6 @@ function announcementRoutingText(ad) {
 
 async function routeAnnouncementToTopic(target, ad) {
   const chatId = String(target.chat_id || '');
-  if (!TOPIC_ROUTING_CHAT_IDS.has(chatId)) return null;
 
   const topics = await loadForumTopics(chatId);
   if (!topics.length) return null;

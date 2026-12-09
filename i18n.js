@@ -213,6 +213,22 @@ const DICT = {
     command_depinfoski_desc: 'Démarrer / relancer le scan des annonces',
     command_stopdepinfo_desc: 'Arrêter le bot dans ce groupe',
     command_ask_desc: 'Poser une question sur les annonces',
+    command_setadmin_desc: 'Promouvoir un membre administrateur du groupe',
+    setadmin_usage:
+      '👤 <b>Usage :</b> <code>/setadmin &lt;id Telegram&gt;</code>\n' +
+      'Tu peux aussi répondre au message du membre avec <code>/setadmin</code>.',
+    setadmin_bot_not_admin:
+      '🚫 Le bot doit être <b>administrateur</b> du groupe pour promouvoir un membre.',
+    setadmin_no_right:
+      '🚫 Le bot n\'a pas le droit <b>« Ajouter des administrateurs »</b>. Donne-le-lui dans les droits d\'administrateur, puis réessaie.',
+    setadmin_not_member:
+      '⚠️ Impossible de trouver ce membre dans le groupe. Vérifie l\'ID Telegram.',
+    setadmin_already:
+      'ℹ️ <b>{name}</b> est déjà administrateur du groupe.',
+    setadmin_ok:
+      '✅ <b>{name}</b> est maintenant <b>administrateur</b> du groupe.',
+    setadmin_failed:
+      '⚠️ Promotion impossible : {error}',
     command_secgroupe_desc: 'Créer les sujets à partir d\'une photo d\'emploi du temps'
   },
 
@@ -427,6 +443,19 @@ const DICT = {
     command_depinfoski_desc: 'Start / restart announcement scan',
     command_stopdepinfo_desc: 'Stop the bot in this group',
     command_ask_desc: 'Ask a question about announcements',
+    command_setadmin_desc: 'Promote a member to group administrator',
+    setadmin_usage:
+      '👤 <b>Usage:</b> <code>/setadmin &lt;Telegram id&gt;</code>\n' +
+      'You can also reply to the member\'s message with <code>/setadmin</code>.',
+    setadmin_bot_not_admin:
+      '🚫 The bot must be a group <b>administrator</b> to promote a member.',
+    setadmin_no_right:
+      '🚫 The bot lacks the <b>“Add administrators”</b> right. Grant it in the administrator rights, then try again.',
+    setadmin_not_member:
+      '⚠️ Could not find this member in the group. Check the Telegram ID.',
+    setadmin_already: 'ℹ️ <b>{name}</b> is already a group administrator.',
+    setadmin_ok: '✅ <b>{name}</b> is now a group <b>administrator</b>.',
+    setadmin_failed: '⚠️ Promotion failed: {error}',
     command_secgroupe_desc: 'Create topics from a timetable photo'
   },
 
@@ -639,6 +668,19 @@ const DICT = {
     command_depinfoski_desc: 'تشغيل / إعادة تشغيل فحص الإعلانات',
     command_stopdepinfo_desc: 'إيقاف البوت في هذه المجموعة',
     command_ask_desc: 'طرح سؤال حول الإعلانات',
+    command_setadmin_desc: 'ترقية عضو إلى مسؤول في المجموعة',
+    setadmin_usage:
+      '👤 <b>الاستخدام:</b> <code>/setadmin &lt;معرّف Telegram&gt;</code>\n' +
+      'يمكنك أيضا الرد على رسالة العضو بـ <code>/setadmin</code>.',
+    setadmin_bot_not_admin:
+      '🚫 يجب أن يكون البوت <b>مسؤولا</b> في المجموعة لترقية عضو.',
+    setadmin_no_right:
+      '🚫 لا يملك البوت صلاحية <b>«إضافة مسؤولين»</b>. امنحه إياها في حقوق المسؤول ثم أعد المحاولة.',
+    setadmin_not_member:
+      '⚠️ لم أجد هذا العضو في المجموعة. تحقق من معرّف Telegram.',
+    setadmin_already: 'ℹ️ <b>{name}</b> مسؤول بالفعل في المجموعة.',
+    setadmin_ok: '✅ <b>{name}</b> أصبح الآن <b>مسؤولا</b> في المجموعة.',
+    setadmin_failed: '⚠️ فشلت الترقية: {error}',
     command_secgroupe_desc: 'إنشاء مواضيع من صورة جدول التوقيت'
   }
 };

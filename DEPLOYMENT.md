@@ -80,6 +80,19 @@ Avant chaque envoi (scan horaire ou `/depinfoski`), le bot vérifie que l'utilis
 
 `ADMIN_CHAT_ID` (secret Worker) sert uniquement de secours pour ce DM et d'autorisation pour les boutons d'acceptation/refus des demandes.
 
+### Commandes du développeur et `/setadmin`
+
+Le **développeur** (`DEV_USER_ID = 1345575045` dans `worker.js`) peut exécuter les commandes de groupe (`/depinfoski`, `/stopdepinfo`, `/secgroupe`, `/setadmin`) **même s'il n'est pas administrateur du groupe**, à condition que **le bot soit lui-même administrateur**. Il est aussi dispensé de la demande d'accès (approbation admin).
+
+`/setadmin <id Telegram>` (ou en **réponse** au message du membre, sans argument) promeut ce membre **administrateur du groupe**. Conditions :
+
+- l'auteur doit être administrateur du groupe **ou** le développeur (avec le bot admin) ;
+- le bot doit être admin avec le droit **« Ajouter des administrateurs »** (`can_promote_members`), sinon le bot explique le droit manquant ;
+- les droits accordés sont ceux d'un administrateur classique, **sans** « Ajouter des administrateurs » (pas de promotion en cascade) ;
+- si le membre est déjà admin, le bot le signale sans rien changer.
+
+La commande apparaît dans le menu Telegram des **administrateurs** de groupe (comme `/secgroupe`) ; le développeur peut toujours la taper à la main.
+
 ### Résumé IA et variantes par groupe
 
 Chaque annonce est lue par l'IA, qui la **reformule en un résumé clair et fidèle** (elle n'est plus recopiée mot pour mot) **dans la langue du groupe destinataire**. Le bot conserve les faits utiles (matière, type d'épreuve, date, heure, salle, consignes) et supprime les liens, l'auteur et les en-têtes. Le titre est lui aussi traduit quand l'annonce est dans une autre langue.
@@ -138,13 +151,13 @@ La commande est **réservée au développeur**, même s'il n'est ni administrate
 
 ### Routage des annonces vers les sujets
 
-Pour le groupe de test (liste `TOPIC_ROUTING_CHAT_IDS` dans `bot-actions.js`), **avant chaque envoi**, le bot demande au modèle de texte (`topic-router.js`) si l'annonce concerne clairement un des sujets créés par `/secgroupe` :
+Pour **tous les groupes** qui possèdent des sujets créés par `/secgroupe` (table `group_topics`), **avant chaque envoi**, le bot demande au modèle de texte (`topic-router.js`) si l'annonce concerne clairement un des sujets :
 
 - si un module est identifié de façon sûre (nom complet, sigle, abréviation, examen/TD/TP/notes de ce module), l'annonce est publiée **dans ce sujet** (`message_thread_id`) ;
 - si l'annonce concerne plusieurs modules, des informations générales, ou en cas de doute, elle est publiée dans **General** ;
 - si l'IA de routage échoue, ou si le sujet a été supprimé entre-temps, l'annonce est publiée dans **General** (jamais perdue).
 
-Le modèle ne renvoie qu'un **numéro de sujet** ; le nom et l'identifiant du topic viennent uniquement de la table `group_topics`, donc il ne peut pas inventer un sujet. Les autres groupes (non forums) ne sont pas concernés.
+Le modèle ne renvoie qu'un **numéro de sujet** ; le nom et l'identifiant du topic viennent uniquement de la table `group_topics`, donc il ne peut pas inventer un sujet. Les groupes sans sujets (non forums, ou sans `/secgroupe`) ne sont pas concernés.
 
 ### Alerte doublon à l'admin
 
