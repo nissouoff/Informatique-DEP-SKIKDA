@@ -3525,6 +3525,26 @@ async function runSecgroupe() {
     await saveGroupTimetable(chatId, timetable, PHOTO_FILE_ID);
     console.log(`Emploi du temps enregistré pour ${chatId} (${timetable.slots.length} créneau(x)).`);
 
+    // Le résumé du soir ne part que pour les cibles actives : on prévient le
+    // développeur si ce groupe n'est pas (ou plus) activé pour le bot.
+    let targetNotice = '';
+    try {
+      const targetRow = (
+        await db.execute({
+          sql: 'SELECT active, bot_admin FROM targets WHERE chat_id = ?',
+          args: [String(chatId)]
+        })
+      ).rows[0];
+      if (!targetRow) {
+        targetNotice = t(lang, 'secgroupe_no_target');
+      } else if (!Number(targetRow.active) || !Number(targetRow.bot_admin)) {
+        targetNotice = t(lang, 'secgroupe_inactive_target');
+      }
+    } catch (err) {
+      console.warn('Vérification de la cible secgroupe impossible :', err.message);
+    }
+    const withNotice = (text) => (targetNotice ? `${text}\n\n${targetNotice}` : text);
+
     const existing = await db.execute({
       sql: 'SELECT name FROM group_topics WHERE chat_id = ?',
       args: [String(chatId)]
@@ -3571,10 +3591,12 @@ async function runSecgroupe() {
 
     if (!created.length) {
       await reply(
-        t(lang, 'secgroupe_saved', {
-          slots: timetable.slots.length,
-          modules: modules.length
-        })
+        withNotice(
+          t(lang, 'secgroupe_saved', {
+            slots: timetable.slots.length,
+            modules: modules.length
+          })
+        )
       );
       return;
     }
@@ -3583,11 +3605,13 @@ async function runSecgroupe() {
       .map((topic) => `• <b>${escapeHtml(topic.name)}</b>`)
       .join('\n');
     await reply(
-      t(lang, 'secgroupe_saved_created', {
-        count: created.length,
-        slots: timetable.slots.length,
-        list
-      })
+      withNotice(
+        t(lang, 'secgroupe_saved_created', {
+          count: created.length,
+          slots: timetable.slots.length,
+          list
+        })
+      )
     );
 
     if (PHOTO_MESSAGE_ID) {

@@ -169,8 +169,6 @@ const DICT = {
     ask_error: '⚠️ Je n\'ai pas pu lancer la recherche. Réessaie dans un instant.',
     ask_service_error:
       '⚠️ Je n\'arrive pas à répondre pour le moment. Réessaie plus tard ou contacte <b>@anisSarroub</b>.',
-    secgroupe_not_available:
-      '🧪 <b>/secgroupe est encore en test</b> dans le groupe d\'essai. Elle sera disponible ici après validation.',
     secgroupe_dev_only:
       '🔒 <b>Commande réservée au développeur.</b>\nSeul le développeur du bot peut utiliser <code>/secgroupe</code>.',
     secgroupe_topics_admin:
@@ -200,6 +198,10 @@ const DICT = {
       '✅ Emploi du temps enregistré ({slots} créneau(x), {modules} module(s)). Aucun nouveau sujet à créer.',
     secgroupe_saved_created:
       '✅ Emploi du temps enregistré ({slots} créneau(x)).\n<b>{count} sujet(s) créé(s)</b> :\n{list}',
+    secgroupe_no_target:
+      '⚠️ Ce groupe n\'est pas activé pour le bot : le résumé du soir ne sera pas envoyé. Active-le d\'abord (ajout du bot + approbation admin).',
+    secgroupe_inactive_target:
+      '⚠️ Le bot est arrêté dans ce groupe (ou son propriétaire n\'est plus admin) : le résumé du soir ne sera pas envoyé.',
     daily_title: '🗓️ <b>Résumé de demain — {date}</b>',
     daily_sessions_header: '📚 <b>Séances prévues</b>',
     daily_announcements_header: '📢 <b>Annonces pour demain</b>',
@@ -383,8 +385,6 @@ const DICT = {
     ask_error: '⚠️ I couldn\'t start the search. Please try again in a moment.',
     ask_service_error:
       '⚠️ I can\'t answer right now. Please try again later or contact <b>@anisSarroub</b>.',
-    secgroupe_not_available:
-      '🧪 <b>/secgroupe is still being tested</b> in the test group. It will be available here after validation.',
     secgroupe_dev_only:
       '🔒 <b>Developer-only command.</b>\nOnly the bot developer can use <code>/secgroupe</code>.',
     secgroupe_topics_admin:
@@ -414,6 +414,10 @@ const DICT = {
       '✅ Timetable saved ({slots} slot(s), {modules} module(s)). No new topics to create.',
     secgroupe_saved_created:
       '✅ Timetable saved ({slots} slot(s)).\n<b>{count} topic(s) created</b>:\n{list}',
+    secgroupe_no_target:
+      '⚠️ This group is not enabled for the bot: the evening summary will not be sent. Enable it first (add the bot + admin approval).',
+    secgroupe_inactive_target:
+      '⚠️ The bot is stopped in this group (or its owner is no longer admin): the evening summary will not be sent.',
     daily_title: '🗓️ <b>Tomorrow\'s summary — {date}</b>',
     daily_sessions_header: '📚 <b>Planned sessions</b>',
     daily_announcements_header: '📢 <b>Announcements for tomorrow</b>',
@@ -597,8 +601,6 @@ const DICT = {
     ask_error: '⚠️ لم أتمكن من بدء البحث. أعد المحاولة بعد قليل.',
     ask_service_error:
       '⚠️ لا أستطيع الإجابة حاليا. أعد المحاولة لاحقا أو تواصل مع <b>@anisSarroub</b>.',
-    secgroupe_not_available:
-      '🧪 <b>الأمر /secgroupe قيد الاختبار</b> في مجموعة التجربة. سيتوفر هنا بعد التحقق.',
     secgroupe_dev_only:
       '🔒 <b>الأمر مخصص للمطور فقط.</b>\nلا يمكن إلا لمطور البوت استخدام <code>/secgroupe</code>.',
     secgroupe_topics_admin:
@@ -627,6 +629,10 @@ const DICT = {
       '✅ تم حفظ جدول التوقيت ({slots} حصة، {modules} وحدة). لا توجد مواضيع جديدة.',
     secgroupe_saved_created:
       '✅ تم حفظ جدول التوقيت ({slots} حصة).\n<b>تم إنشاء {count} موضوع/مواضيع</b>:\n{list}',
+    secgroupe_no_target:
+      '⚠️ هذا الفوج غير مفعّل في البوت: لن يُرسل ملخص المساء. فعّله أولاً (إضافة البوت + موافقة المسؤول).',
+    secgroupe_inactive_target:
+      '⚠️ البوت متوقف في هذا الفوج (أو صاحبه لم يعد مسؤولاً): لن يُرسل ملخص المساء.',
     daily_title: '🗓️ <b>ملخص الغد — {date}</b>',
     daily_sessions_header: '📚 <b>الحصص المبرمجة</b>',
     daily_announcements_header: '📢 <b>إعلانات الغد</b>',

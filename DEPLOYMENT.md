@@ -126,15 +126,13 @@ Le mode `ask` a sa **propre concurrence** (`depinfo-<chat_id>`) : les questions 
 
 Dans un groupe transformé en **forum**, le **développeur** (`SECGROUPE_DEV_ID = 1345575045`) envoie une **photo de l'emploi du temps**, puis tape `/secgroupe` (ou répond à la photo avec `/secgroupe`, ou met la commande en légende de la photo). La dernière photo envoyée par ce membre est mémorisée 30 minutes dans `pending_photos`.
 
-La commande est **réservée au développeur**, même s'il n'est ni administrateur ni utilisateur approuvé du groupe. Les autres membres reçoivent un refus.
+La commande est **réservée au développeur**, même s'il n'est ni administrateur ni utilisateur approuvé du groupe. Les autres membres reçoivent un refus. Elle fonctionne dans **n'importe quel groupe** où le bot est présent : le développeur l'utilise groupe par groupe pour enregistrer l'emploi du temps de chaque groupe de classe (la commande n'apparaît que pour les administrateurs du groupe dans la liste Telegram).
 
 1. Le Worker vérifie que les **sujets sont actifs** (`is_forum`) et que le bot est admin avec le droit **Gérer les sujets**. Si les sujets sont désactivés, Telegram n'autorise pas un bot à les activer lui-même : le bot indique au développeur d'activer l'option **Sujets** (et, si besoin, de promouvoir le bot admin avec « Gérer les sujets »).
 2. Il déclenche le workflow en mode `secgroupe`.
-3. Le workflow télécharge la photo (`getFile`), l'envoie à un modèle de vision (OrcaRouter, puis OpenRouter en secours) et récupère **uniquement les noms de modules** (jours, heures, salles et enseignants ignorés).
-4. Les noms sont nettoyés et dédupliqués. Un **sujet est créé par module absent** de `group_topics` ; le sujet intégré `General` n'est jamais recréé.
-5. Le bot répond avec la liste des sujets créés, ou indique qu'aucun module nouveau n'a été trouvé.
-
-La commande reste limitée au groupe d'essai via `SECGROUPE_CHAT_ID` dans `worker.js` (les groupes de classe ne sont pas concernés). Pour la généraliser plus tard, retirer ce filtre.
+3. Le workflow télécharge la photo (`getFile`), l'envoie à un modèle de vision (OrcaRouter, puis OpenRouter en secours) et récupère l'**emploi du temps structuré** : module, enseignant, salle, jour, heure, type (Cours/TD/TP). Il est enregistré dans `group_timetables`, **lié au groupe** (`chat_id`) ; c'est cette donnée qui sert à `/askdepinfo` et au résumé du soir.
+4. Les noms de modules sont nettoyés et dédupliqués. Un **sujet est créé par module absent** de `group_topics` ; le sujet intégré `General` n'est jamais recréé.
+5. Le bot répond avec la liste des sujets créés, ou indique qu'aucun module nouveau n'a été trouvé. Si le groupe n'est pas encore activé pour le bot (ou si le bot y est arrêté), il prévient que **le résumé du soir ne sera pas envoyé** tant que ce n'est pas réglé.
 
 `DRY_RUN=1` (entrée `dry_run=1` du workflow) lit la photo et journalise les modules **sans créer ni envoyer** quoi que ce soit.
 

@@ -144,11 +144,10 @@ const SCHEMA_STATEMENTS = [
 
 const ASK_COOLDOWN_SECONDS = 60;
 const ASK_MAX_LENGTH = 500;
-// Tant que la fonction est en test, elle n'est autorisée que dans le groupe
-// d'essai. Après validation, retirer cette restriction (ou la rendre dynamique).
-const SECGROUPE_CHAT_ID = '-1005862366893';
 // Commande sensible : seul le développeur peut l'utiliser, même s'il n'est pas
-// administrateur du groupe.
+// administrateur du groupe. Il peut ainsi enregistrer l'emploi du temps de
+// chaque groupe de classe un par un (le résumé du soir n'est envoyé qu'aux
+// groupes qui en ont un).
 const SECGROUPE_DEV_ID = '1345575045';
 const DISPATCH_MODES = [
   'scheduled',
@@ -832,7 +831,8 @@ async function handleGroupPhoto(msg, env, db) {
 }
 
 // /secgroupe : lit une photo d'emploi du temps et crée un sujet (topic) par
-// module dans le forum. Réservé au développeur (même s'il n'est pas admin).
+// module dans le forum. Réservé au développeur (même s'il n'est pas admin),
+// utilisable dans n'importe quel groupe où le bot est présent.
 async function handleSecgroupe(msg, env, db) {
   const chat = msg.chat;
   const from = msg.from || {};
@@ -844,16 +844,6 @@ async function handleSecgroupe(msg, env, db) {
     ? Number(msg.message_thread_id)
     : null;
   const replyOptions = threadId ? { message_thread_id: threadId } : {};
-
-  if (String(chat.id) !== SECGROUPE_CHAT_ID) {
-    await tg(env, 'sendMessage', {
-      chat_id: chat.id,
-      text: t(lang, 'secgroupe_not_available'),
-      parse_mode: 'HTML',
-      ...replyOptions
-    }).catch(() => {});
-    return;
-  }
 
   const senderId = String(from.id || '');
   const send = (text) =>
@@ -1559,15 +1549,14 @@ export default {
         );
       }
 
-      // La fonction /secgroupe reste limitée au groupe d'essai : on n'ajoute la
-      // commande qu'à ce chat (scope "chat"), en réincluant les commandes
-      // habituelles car ce scope remplace les commandes globales du groupe.
+      // /secgroupe est réservé au développeur mais doit être disponible dans
+      // tous les groupes de classe : on l'ajoute au scope « administrateurs de
+      // groupe » (eux seuls voient la commande ; les autres membres non).
       for (const lang of LANGUAGES) {
         results[`secgroupe_${lang}`] = await setCommands(
           env,
           {
-            type: 'chat',
-            chat_id: Number(SECGROUPE_CHAT_ID),
+            type: 'all_chat_administrators',
             language_code: lang
           },
           [
