@@ -194,7 +194,9 @@ Garde-fous :
 - si l'IA échoue, une version **déterministe** est envoyée : elle ne contient que les données de l'emploi du temps et le texte des annonces déjà en cache, donc aucune invention possible ;
 - l'IA n'a le droit d'utiliser que les séances et annonces fournies : pas de module, salle, heure ou date inventés, pas d'annonce passée présentée comme nouvelle.
 
-Le résumé n'est envoyé que dans les groupes qui ont lancé `/secgroupe` avec une photo. Un lancement manuel pour tester : `gh workflow run bot.yml -f mode=daily -f dry_run=1` (le texte est écrit dans les logs, rien n'est envoyé).
+Le résumé n'est envoyé que dans les groupes qui ont lancé `/secgroupe` avec une photo. Un lancement manuel pour tester : `gh workflow run bot.yml -f mode=daily -f dry_run=1` (le texte est écrit dans les logs, rien n'est envoyé). Pour prévisualiser un autre jour avec les vraies séances de l'emploi du temps, ajouter `-f daily_date=AAAA-MM-JJ` (pris en compte uniquement avec `dry_run=1`).
+
+Les jours de l'emploi du temps sont reconnus en français, en anglais et en arabe (`jeudi`, `Thursday`, `الخميس`…), avec ou sans hamza/harakat.
 
 > Dans un groupe, quand on choisit une commande dans la liste Telegram, le client ajoute automatiquement le nom du bot : `/depinfoski@depinfoski_bot`. C'est le comportement normal de Telegram (pour router la commande vers le bon bot) et le bot accepte les deux formes. On peut aussi taper la commande à la main pour qu'elle parte sans suffixe.
 
