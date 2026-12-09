@@ -2676,11 +2676,11 @@ async function loadTomorrowAnnouncements(target, tomorrowKey) {
     ]
   });
 
+  // « Demain » n'a de sens que dans une annonce publiée aujourd'hui (heure
+  // d'Algérie) : une annonce plus ancienne parle d'un autre jour. Les annonces
+  // datées, elles, passent par event_at (exact) et ne dépendent pas de ce test.
   const today = startOfToday();
-  const recentKeys = new Set();
-  for (let i = 0; i < 3; i += 1) {
-    recentKeys.add(new Date(today.getTime() - i * 86400000).toISOString().slice(0, 10));
-  }
+  const todayKey = today.toISOString().slice(0, 10);
 
   const items = [];
   const seen = new Set();
@@ -2704,10 +2704,9 @@ async function loadTomorrowAnnouncements(target, tomorrowKey) {
     const eventKey = algeriaDateKey(item.eventAt);
     const published = parseDateString(item.publishedDate);
     const publishedKey = published ? published.toISOString().slice(0, 10) : null;
-    const recent = publishedKey ? recentKeys.has(publishedKey) : false;
     const isTomorrow = eventKey
       ? eventKey === tomorrowKey
-      : recent &&
+      : publishedKey === todayKey &&
         mentionsTomorrow(
           `${item.title || ''}\n${item.body || ''}\n${item.baseBody || ''}`
         );
@@ -2764,11 +2763,15 @@ function buildDeterministicDailyBody(slots, announcements, lang) {
 // sinon on préfère la version déterministe (aucune omission possible).
 function slotCoverageOk(text, slots) {
   if (!slots.length) return true;
-  const normalized = String(text || '').replace(/\s+/g, ' ');
+  // On unifie les écritures d'heure (08:00, 8:00, 8h00, 8 h 00) avant de
+  // vérifier que chaque séance est bien présente.
+  const normalized = String(text || '')
+    .replace(/\s+/g, ' ')
+    .replace(/(\d{1,2})\s*[hH:.]\s*(\d{2})/g, (_, h, m) => `${Number(h)}:${m}`);
   return slots.every((slot) => {
-    if (!slot.start) return true;
-    const short = slot.start.replace(/^0/, '');
-    return normalized.includes(slot.start) || normalized.includes(short);
+    const match = String(slot.start || '').match(/^(\d{1,2}):(\d{2})$/);
+    if (!match) return true;
+    return normalized.includes(`${Number(match[1])}:${match[2]}`);
   });
 }
 
@@ -3016,8 +3019,16 @@ async function dailyRun() {
     return;
   }
 
-  // 1) Scan automatique des annonces (même logique que le scan horaire).
-  await syncAndSendForTargets(active);
+  // 1) Scan automatique des annonces (même logique que le scan horaire). Un
+  // incident de scraping ne doit pas empêcher le résumé du lendemain : dans ce
+  // cas on utilise simplement le cache d'annonces existant.
+  try {
+    await syncAndSendForTargets(active);
+  } catch (err) {
+    console.error(
+      `Scan automatique avant le résumé du lendemain impossible : ${err.message}`
+    );
+  }
 
   // 2) Résumé du lendemain, uniquement pour les groupes avec emploi du temps.
   const tables = await db.execute(
