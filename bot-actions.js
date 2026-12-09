@@ -3045,6 +3045,14 @@ async function dailyRun() {
       );
       continue;
     }
+    const days = [
+      ...new Set((timetable.slots || []).map((slot) => slot.day || '?'))
+    ];
+    console.log(
+      `Emploi du temps ${target.title || target.chat_id} : ` +
+        `${(timetable.slots || []).length} créneau(x) — jours : ` +
+        `${days.join(', ') || 'aucun'}.`
+    );
     try {
       if (await sendDailySummary(target, timetable)) sent += 1;
     } catch (err) {
@@ -3287,18 +3295,35 @@ function normalizeTimetableType(value) {
   return cleanTimetableText(value, 30) || 'Autre';
 }
 
+// Jours reconnus en français, en anglais et en arabe (avec ou sans hamza /
+// harakat) : les emplois du temps photographiés utilisent l'une des trois
+// écritures. On renvoie le nom français canonique pour pouvoir comparer.
+const DAY_NAMES = [
+  ['dimanche', ['dimanche', 'dim', 'sunday', 'sun'], ['الاحد']],
+  ['Lundi', ['lundi', 'lun', 'monday', 'mon'], ['الاثنين']],
+  ['Mardi', ['mardi', 'mar', 'tuesday', 'tues', 'tue'], ['الثلاثاء']],
+  ['Mercredi', ['mercredi', 'mer', 'wednesday', 'weds', 'wed'], ['الاربعاء']],
+  ['Jeudi', ['jeudi', 'jeu', 'thursday', 'thurs', 'thur', 'thu'], ['الخميس']],
+  ['Vendredi', ['vendredi', 'ven', 'friday', 'fri'], ['الجمعة']],
+  ['Samedi', ['samedi', 'sam', 'saturday', 'sat'], ['السبت']]
+];
+
 function normalizeDayName(value) {
-  const raw = String(value || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  const map = [
-    ['dimanche', /\b(dimanche|dim|الاحد|الأحد)\b/],
-    ['Lundi', /\b(lundi|lun|الاثنين|الإثنين)\b/],
-    ['Mardi', /\b(mardi|mar|الثلاثاء)\b/],
-    ['Mercredi', /\b(mercredi|mer|الاربعاء|الأربعاء)\b/],
-    ['Jeudi', /\b(jeudi|jeu|الخميس)\b/],
-    ['Samedi', /\b(samedi|sam|السبت)\b/],
-    ['Vendredi', /\b(vendredi|ven|الجمعة)\b/]
-  ];
-  for (const [name, re] of map) if (re.test(raw)) return name;
+  const raw = String(value || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  // Arabe : on retire les harakat/tatweel et on unifie les alifs hamza.
+  const arabic = String(value || '')
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآ]/g, 'ا');
+
+  for (const [name, latin, ara] of DAY_NAMES) {
+    if (latin.some((word) => new RegExp(`(^|[^a-z])${word}([^a-z]|$)`).test(raw))) {
+      return name;
+    }
+    if (ara.some((word) => arabic.includes(word))) return name;
+  }
   return cleanTimetableText(value, 20);
 }
 
