@@ -192,6 +192,10 @@ const DICT = {
       '✅ Emploi du temps enregistré ({slots} créneau(x), {modules} module(s)). Aucun nouveau sujet à créer.',
     secgroupe_saved_created:
       '✅ Emploi du temps enregistré ({slots} créneau(x)).\n<b>{count} sujet(s) créé(s)</b> :\n{list}',
+    secgroupe_create_failed:
+      '⚠️ {count} sujet(s) n\'ont pas pu être créés :\n{list}',
+    secgroupe_create_only_failed:
+      '⚠️ Emploi du temps enregistré ({slots} créneau(x)), mais aucun sujet n\'a pu être créé :\n{list}',
     secgroupe_no_target:
       '⚠️ Ce groupe n\'est pas activé pour le bot : le résumé du soir ne sera pas envoyé. Active-le d\'abord (ajout du bot + approbation admin).',
     secgroupe_inactive_target:
@@ -402,6 +406,10 @@ const DICT = {
       '✅ Timetable saved ({slots} slot(s), {modules} module(s)). No new topics to create.',
     secgroupe_saved_created:
       '✅ Timetable saved ({slots} slot(s)).\n<b>{count} topic(s) created</b>:\n{list}',
+    secgroupe_create_failed:
+      '⚠️ {count} topic(s) could not be created:\n{list}',
+    secgroupe_create_only_failed:
+      '⚠️ Timetable saved ({slots} slot(s)), but no topic could be created:\n{list}',
     secgroupe_no_target:
       '⚠️ This group is not enabled for the bot: the evening summary will not be sent. Enable it first (add the bot + admin approval).',
     secgroupe_inactive_target:
@@ -611,6 +619,10 @@ const DICT = {
       '✅ تم حفظ جدول التوقيت ({slots} حصة، {modules} وحدة). لا توجد مواضيع جديدة.',
     secgroupe_saved_created:
       '✅ تم حفظ جدول التوقيت ({slots} حصة).\n<b>تم إنشاء {count} موضوع/مواضيع</b>:\n{list}',
+    secgroupe_create_failed:
+      '⚠️ تعذّر إنشاء {count} موضوع/مواضيع:\n{list}',
+    secgroupe_create_only_failed:
+      '⚠️ تم حفظ جدول التوقيت ({slots} حصة)، لكن تعذّر إنشاء أي موضوع:\n{list}',
     secgroupe_no_target:
       '⚠️ هذا الفوج غير مفعّل في البوت: لن يُرسل ملخص المساء. فعّله أولاً (إضافة البوت + موافقة المسؤول).',
     secgroupe_inactive_target:

@@ -3501,6 +3501,39 @@ function secgroupeReplyOptions() {
   return THREAD_ID ? { message_thread_id: THREAD_ID } : {};
 }
 
+// Telegram ne prévient pas le bot quand un sujet est supprimé à la main, et il
+// n'expose aucune méthode « getForumTopic ». Pour savoir si un sujet existe
+// encore, on tente de le rééditer avec son nom actuel : un sujet supprimé
+// renvoie TOPIC_ID_INVALID / « message thread not found ». Toute autre erreur
+// (droits, réseau) est considérée comme « existe encore » pour ne pas effacer
+// la ligne par erreur.
+async function topicStillExists(chatId, topicId, name) {
+  if (!topicId || !name) return false;
+  try {
+    await tgCall('editForumTopic', {
+      chat_id: chatId,
+      message_thread_id: topicId,
+      name
+    });
+    return true;
+  } catch (err) {
+    const description = String(
+      err?.response?.data?.description || err.message || ''
+    );
+    if (
+      /TOPIC_ID_INVALID|THREAD_NOT_FOUND|TOPIC_DELETED|message thread not found|topic.*not found|thread.*not found|topic.*deleted/i.test(
+        description
+      )
+    ) {
+      return false;
+    }
+    console.warn(
+      `Vérification du sujet « ${name} » (#${topicId}) impossible : ${description}`
+    );
+    return true;
+  }
+}
+
 async function runSecgroupe() {
   const chatId = CHAT_ID;
   const lang = LANG;
@@ -3549,12 +3582,39 @@ async function runSecgroupe() {
     const withNotice = (text) => (targetNotice ? `${text}\n\n${targetNotice}` : text);
 
     const existing = await db.execute({
-      sql: 'SELECT name FROM group_topics WHERE chat_id = ?',
+      sql: 'SELECT topic_id, name FROM group_topics WHERE chat_id = ?',
       args: [String(chatId)]
     });
-    const known = new Set(
-      existing.rows.map((row) => normalizeModuleKey(row.name))
-    );
+
+    // La table group_topics peut garder des sujets supprimés à la main dans
+    // Telegram (aucune notification au bot). Avant de considérer un module
+    // comme « déjà connu », on vérifie que son sujet existe encore ; sinon on
+    // retire la ligne orpheline pour pouvoir le recréer.
+    const known = new Set();
+    const stale = [];
+    for (const row of existing.rows) {
+      const name = String(row.name || '').trim();
+      if (!name) continue;
+      const key = normalizeModuleKey(name);
+      if (CREATE_TOPICS && !DRY_RUN) {
+        const alive = await topicStillExists(chatId, Number(row.topic_id), name);
+        if (!alive) {
+          stale.push({ topicId: Number(row.topic_id), name });
+          continue;
+        }
+      }
+      known.add(key);
+    }
+
+    for (const item of stale) {
+      await db.execute({
+        sql: 'DELETE FROM group_topics WHERE chat_id = ? AND topic_id = ?',
+        args: [String(chatId), item.topicId]
+      });
+      console.log(
+        `Sujet disparu détecté : « ${item.name} » (#${item.topicId}) → retiré de group_topics.`
+      );
+    }
 
     const missing = modules.filter((name) => !known.has(normalizeModuleKey(name)));
 
@@ -3566,6 +3626,7 @@ async function runSecgroupe() {
     }
 
     const created = [];
+    const failed = [];
     const missingToCreate = CREATE_TOPICS ? missing : [];
     if (!CREATE_TOPICS) {
       console.log('Création des sujets ignorée (forum/droits indisponibles).');
@@ -3578,7 +3639,9 @@ async function runSecgroupe() {
           chat_id: chatId,
           name
         });
-        if (!topic?.message_thread_id) continue;
+        if (!topic?.message_thread_id) {
+          throw new Error("Telegram n'a pas renvoyé d'identifiant de sujet");
+        }
         await db.execute({
           sql: `INSERT OR REPLACE INTO group_topics
                   (chat_id, topic_id, name, module, created_at)
@@ -3588,15 +3651,24 @@ async function runSecgroupe() {
         created.push({ name, topicId: Number(topic.message_thread_id) });
         console.log(`Sujet créé : ${name} (#${topic.message_thread_id})`);
       } catch (err) {
-        console.error(
-          `Création du sujet « ${name} » impossible :`,
-          err.response?.data?.description || err.message
+        const reason = String(
+          err.response?.data?.description || err.message || 'erreur inconnue'
         );
+        failed.push({ name, reason });
+        console.error(`Création du sujet « ${name} » impossible :`, reason);
       }
       await sleep(400);
     }
 
-    if (!created.length) {
+    const failedList = failed
+      .map((item) => {
+        const reason =
+          item.reason.length > 120 ? `${item.reason.slice(0, 117)}…` : item.reason;
+        return `• <b>${escapeHtml(item.name)}</b> — ${escapeHtml(reason)}`;
+      })
+      .join('\n');
+
+    if (!created.length && !failed.length) {
       await reply(
         withNotice(
           t(lang, 'secgroupe_saved', {
@@ -3608,18 +3680,36 @@ async function runSecgroupe() {
       return;
     }
 
+    if (!created.length) {
+      // Aucun sujet créé mais des échecs : message d'erreur dédié.
+      await reply(
+        withNotice(
+          t(lang, 'secgroupe_create_only_failed', {
+            slots: timetable.slots.length,
+            list: failedList
+          })
+        )
+      );
+      return;
+    }
+
     const list = created
       .map((topic) => `• <b>${escapeHtml(topic.name)}</b>`)
       .join('\n');
-    await reply(
-      withNotice(
-        t(lang, 'secgroupe_saved_created', {
-          count: created.length,
-          slots: timetable.slots.length,
-          list
-        })
-      )
-    );
+    let message = t(lang, 'secgroupe_saved_created', {
+      count: created.length,
+      slots: timetable.slots.length,
+      list
+    });
+    if (failed.length) {
+      message +=
+        '\n\n' +
+        t(lang, 'secgroupe_create_failed', {
+          count: failed.length,
+          list: failedList
+        });
+    }
+    await reply(withNotice(message));
 
     if (PHOTO_MESSAGE_ID) {
       console.log(`Photo source : message ${PHOTO_MESSAGE_ID}`);
