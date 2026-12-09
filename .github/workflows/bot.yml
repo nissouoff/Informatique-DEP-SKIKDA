@@ -6,12 +6,13 @@ on:
   workflow_dispatch:       # Déclenché en direct par le Worker Cloudflare
     inputs:
       mode:
-        description: 'Mode: admin_request | admin_decision | scrape | refresh | scheduled | ask | secgroupe | notice'
+        description: 'Mode: admin_request | admin_decision | scrape | refresh | scheduled | daily | ask | secgroupe | notice'
         required: true
         default: 'scheduled'
         type: choice
         options:
           - scheduled
+          - daily
           - admin_request
           - admin_decision
           - scrape

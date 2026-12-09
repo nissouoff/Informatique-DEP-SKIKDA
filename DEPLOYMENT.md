@@ -178,6 +178,24 @@ Quand l'admin clique sur ✅, le workflow déclenche l'acceptation et le message
 `/config` (utilisateur accepté) permet de soumettre une nouvelle promotion/groupe. Le bot s'arrête partout jusqu'à acceptation du changement par l'admin.
 `/depinfoski` dans un groupe où le bot est admin lance le scraping immédiatement, puis le workflow rescane le site toutes les heures. Seuls les administrateurs du groupe peuvent l'utiliser ; si le bot est déjà en marche, il le signale. Le bot envoie **uniquement les annonces** : aucun récapitulatif « scan terminé » n'est posté après l'envoi. S'il n'y a **rien de nouveau**, le bot reste totalement silencieux. `/stopdepinfo` (admin du groupe uniquement) l'arrête dans ce groupe et affiche « DEP INFO SKI HORS SERVICE ». Pour que les annonces importantes soient épinglées, le bot doit aussi avoir le droit **« épingler des messages »** dans les droits d'administrateur du groupe.
 
+### Résumé quotidien du lendemain (20:00, heure d'Algérie)
+
+Chaque soir à **20:00 (heure d'Algérie, UTC+1)**, le Cloudflare Cron du Worker déclenche le mode `daily` (à la place du scan horaire de cette heure-là). Ce mode :
+
+1. lance un **scan automatique des annonces** (même logique que le scan horaire : les nouvelles annonces sont envoyées normalement) ;
+2. pour chaque groupe **qui possède un emploi du temps enregistré** par `/secgroupe`, envoie un **résumé du lendemain** dans le sujet General :
+   - les **séances de demain** tirées de l'emploi du temps (module, type Cours/TD/TP, horaire, salle, enseignant), TD/TP mis en avant ;
+   - les **annonces qui concernent demain** (date d'événement = demain, ou annonce récente qui parle explicitement de « demain ») ; une annonce qui annule/reporte/change une séance remplace l'emploi du temps pour demain ;
+   - s'il n'y a **aucune annonce**, le message se limite aux séances de l'emploi du temps (« petit rappel »).
+
+Garde-fous :
+- un groupe **sans emploi du temps** ne reçoit rien ;
+- un seul résumé par groupe et par date, verrouillé dans `daily_summaries` (un redémarrage du job ne renvoie pas le message) ;
+- si l'IA échoue, une version **déterministe** est envoyée : elle ne contient que les données de l'emploi du temps et le texte des annonces déjà en cache, donc aucune invention possible ;
+- l'IA n'a le droit d'utiliser que les séances et annonces fournies : pas de module, salle, heure ou date inventés, pas d'annonce passée présentée comme nouvelle.
+
+Le résumé n'est envoyé que dans les groupes qui ont lancé `/secgroupe` avec une photo. Un lancement manuel pour tester : `gh workflow run bot.yml -f mode=daily -f dry_run=1` (le texte est écrit dans les logs, rien n'est envoyé).
+
 > Dans un groupe, quand on choisit une commande dans la liste Telegram, le client ajoute automatiquement le nom du bot : `/depinfoski@depinfoski_bot`. C'est le comportement normal de Telegram (pour router la commande vers le bon bot) et le bot accepte les deux formes. On peut aussi taper la commande à la main pour qu'elle parte sans suffixe.
 
 `/askdepinfo est-ce qu'on a un TD demain ?` peut être envoyé par n'importe quel membre : le bot répond « attends je vérifie », puis donne la réponse (ou un refus). Une deuxième question dans la même minute reçoit le temps d'attente restant.

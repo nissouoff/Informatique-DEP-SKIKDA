@@ -133,6 +133,12 @@ const SCHEMA_STATEMENTS = [
     timetable_json TEXT NOT NULL,
     source_file_id TEXT,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  )`,
+  `CREATE TABLE IF NOT EXISTS daily_summaries (
+    chat_id TEXT NOT NULL,
+    summary_date TEXT NOT NULL,
+    sent_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (chat_id, summary_date)
   )`
 ];
 
@@ -146,13 +152,27 @@ const SECGROUPE_CHAT_ID = '-1005862366893';
 const SECGROUPE_DEV_ID = '1345575045';
 const DISPATCH_MODES = [
   'scheduled',
+  'daily',
   'admin_request',
   'admin_decision',
   'scrape',
   'refresh',
   'ask',
-  'secgroupe'
+  'secgroupe',
+  'notice'
 ];
+
+// Heure (Algérie, UTC+1) du résumé quotidien du lendemain.
+const DAILY_SUMMARY_HOUR = 20;
+
+function algeriaHour(date = new Date()) {
+  const value = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Africa/Algiers',
+    hour: '2-digit',
+    hourCycle: 'h23'
+  }).format(date);
+  return Number(value);
+}
 
 let schemaReady = false;
 
@@ -1450,9 +1470,11 @@ async function handleUpdate(update, env) {
 export default {
   // Cloudflare Cron Trigger : filet de sécurité si le cron GitHub Actions
   // s'arrête. Le workflow fait le vrai scraping (Turso + Telegram + IA).
+  // À 20:00 (heure d'Algérie), on envoie en plus le résumé du lendemain.
   async scheduled(event, env, ctx) {
+    const mode = algeriaHour() === DAILY_SUMMARY_HOUR ? 'daily' : 'scheduled';
     ctx.waitUntil(
-      dispatchWorkflow(env, { mode: 'scheduled' }).catch((err) =>
+      dispatchWorkflow(env, { mode }).catch((err) =>
         console.error('Scheduled dispatch error:', err)
       )
     );

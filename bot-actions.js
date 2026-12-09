@@ -2602,6 +2602,463 @@ async function scheduledRun() {
   console.log(`Scraping planifié terminé (${found.rows.length} groupe(s)).`);
 }
 
+// ---------------------------------------------------------------------------
+// Résumé quotidien du lendemain (20:00 heure d'Algérie).
+// Il ne s'adresse qu'aux groupes qui possèdent un emploi du temps enregistré
+// par /secgroupe : séances du lendemain + annonces concernant le lendemain.
+// ---------------------------------------------------------------------------
+
+const DAILY_AI_TIMEOUT_MS = 45000;
+const DAILY_MAX_ANNOUNCEMENTS = 6;
+
+// Clé AAAA-MM-JJ (heure d'Algérie) d'une date d'événement ISO ou date seule.
+function algeriaDateKey(value) {
+  const iso = normalizeEventAt(value);
+  if (!iso) return null;
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: ALGERIA_TZ,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(new Date(iso));
+}
+
+function tomorrowInfo() {
+  const tomorrow = new Date(startOfToday().getTime() + 24 * 60 * 60 * 1000);
+  return {
+    date: tomorrow,
+    dateKey: tomorrow.toISOString().slice(0, 10),
+    weekdayFr: new Intl.DateTimeFormat('fr-FR', {
+      timeZone: 'UTC',
+      weekday: 'long'
+    }).format(tomorrow)
+  };
+}
+
+function formatDateLabel(date, lang) {
+  const locale =
+    lang === 'ar' ? 'ar-DZ-u-nu-latn' : lang === 'en' ? 'en-GB' : 'fr-FR';
+  return new Intl.DateTimeFormat(locale, {
+    timeZone: 'UTC',
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric'
+  }).format(date);
+}
+
+function mentionsTomorrow(text) {
+  return /(demain|tomorrow|غدا|غداً|بكرة|الغد)/i.test(
+    normalizeText(String(text || ''))
+  );
+}
+
+// Annonces du cache qui concernent le lendemain : date d'événement = demain,
+// ou annonce récente qui parle explicitement de « demain » (changement de
+// salle/heure sans date d'événement exploitable).
+async function loadTomorrowAnnouncements(target, tomorrowKey) {
+  const rows = await db.execute({
+    sql: `SELECT a.title, a.body, a.author, a.published_date,
+                 a.title AS base_title, a.body AS base_body,
+                 COALESCE(v.event_at, a.event_at) AS event_at,
+                 v.ai_title AS variant_title,
+                 v.ai_message AS variant_message
+          FROM announcements a
+          LEFT JOIN announcement_variants v
+            ON v.hash = a.hash AND v.section = ? AND v.groupe = ?
+          WHERE a.annee = ?
+            AND (v.is_relevant = 1 OR (v.hash IS NULL AND a.is_relevant = 1))
+          ORDER BY a.id DESC LIMIT 40`,
+    args: [
+      String(target.section || '1'),
+      String(target.groupe || '4'),
+      String(target.annee)
+    ]
+  });
+
+  const today = startOfToday();
+  const recentKeys = new Set();
+  for (let i = 0; i < 3; i += 1) {
+    recentKeys.add(new Date(today.getTime() - i * 86400000).toISOString().slice(0, 10));
+  }
+
+  const items = [];
+  const seen = new Set();
+  for (const row of rows.rows) {
+    const item = {
+      title: row.variant_title || row.title,
+      body: row.variant_message ? plainText(row.variant_message) : plainText(row.body),
+      // Texte d'origine conservé pour le filtre groupe/section.
+      baseTitle: row.base_title,
+      baseBody: row.base_body,
+      author: row.author,
+      publishedDate: row.published_date,
+      eventAt: row.event_at
+    };
+    if (!item.title && !item.body) continue;
+    if (!isItemForTarget(item, target)) continue;
+    const key = `${item.title || ''}|${item.body || ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const eventKey = algeriaDateKey(item.eventAt);
+    const published = parseDateString(item.publishedDate);
+    const publishedKey = published ? published.toISOString().slice(0, 10) : null;
+    const recent = publishedKey ? recentKeys.has(publishedKey) : false;
+    const isTomorrow = eventKey
+      ? eventKey === tomorrowKey
+      : recent &&
+        mentionsTomorrow(
+          `${item.title || ''}\n${item.body || ''}\n${item.baseBody || ''}`
+        );
+    if (!isTomorrow) continue;
+    items.push(item);
+  }
+
+  items.sort((a, b) =>
+    String(a.eventAt || '').localeCompare(String(b.eventAt || ''))
+  );
+  return items.slice(0, DAILY_MAX_ANNOUNCEMENTS);
+}
+
+function formatDailySlot(slot, lang) {
+  const time =
+    slot.start && slot.end
+      ? `${slot.start}–${slot.end}`
+      : slot.start || '';
+  const parts = [];
+  if (time) parts.push(`<b>${escapeHtml(time)}</b>`);
+  parts.push(`<b>${escapeHtml(slot.module)}</b>`);
+  if (slot.type && slot.type !== 'Autre') parts.push(`(${escapeHtml(slot.type)})`);
+  if (slot.room) parts.push(t(lang, 'daily_room', { room: escapeHtml(slot.room) }));
+  if (slot.teacher) parts.push(escapeHtml(slot.teacher));
+  return `• ${parts.join(' · ')}`;
+}
+
+// Version déterministe : aucune invention possible, construite uniquement
+// depuis l'emploi du temps et le texte des annonces déjà en cache.
+function buildDeterministicDailyBody(slots, announcements, lang) {
+  const blocks = [];
+  if (slots.length) {
+    blocks.push(
+      `${t(lang, 'daily_sessions_header')}\n` +
+        slots.map((slot) => formatDailySlot(slot, lang)).join('\n')
+    );
+  } else {
+    blocks.push(t(lang, 'daily_no_sessions'));
+  }
+  if (announcements.length) {
+    const lines = announcements
+      .map((item) => {
+        const title = escapeHtml(item.title || '');
+        const body = escapeHtml(item.body || '').slice(0, 500);
+        return `• <b>${title}</b>${body ? `\n${body}` : ''}`;
+      })
+      .join('\n\n');
+    blocks.push(`${t(lang, 'daily_announcements_header')}\n${lines}`);
+  }
+  return blocks.join('\n\n');
+}
+
+// Toutes les heures de séances doivent apparaître dans le texte de l'IA ;
+// sinon on préfère la version déterministe (aucune omission possible).
+function slotCoverageOk(text, slots) {
+  if (!slots.length) return true;
+  const normalized = String(text || '').replace(/\s+/g, ' ');
+  return slots.every((slot) => {
+    if (!slot.start) return true;
+    const short = slot.start.replace(/^0/, '');
+    return normalized.includes(slot.start) || normalized.includes(short);
+  });
+}
+
+// Fournisseurs texte pour le résumé (non-streaming, avec timeout dur).
+function dailyTextProviders() {
+  const providers = [];
+  if (ORCAROUTER_API_KEY) {
+    providers.push({
+      label: 'orcarouter',
+      baseUrl: 'https://api.orcarouter.ai/v1',
+      apiKey: ORCAROUTER_API_KEY,
+      model: 'z-ai/glm-5.3-flash-free'
+    });
+  }
+  if (OPENROUTER_API_KEY) {
+    providers.push({
+      label: 'openrouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      apiKey: OPENROUTER_API_KEY,
+      model: 'nvidia/nemotron-3.5-lightning:free'
+    });
+    providers.push({
+      label: 'openrouter-gemma',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      apiKey: OPENROUTER_API_KEY,
+      model: 'google/gemma-4-26b-a4b-it:free'
+    });
+  }
+  return providers;
+}
+
+async function buildDailyBodyWithAI(target, slots, announcements, tomorrow) {
+  const lang = normalizeLang(target.lang || LANG);
+  const languageName =
+    lang === 'ar' ? 'arabe' : lang === 'en' ? 'anglais' : 'français';
+
+  const prompt = `
+Tu rédiges le résumé du lendemain pour un groupe Telegram du Département d'Informatique de Skikda.
+Langue de réponse obligatoire : ${languageName}.
+
+Date de demain : ${formatDateLabel(tomorrow.date, lang)} (${tomorrow.weekdayFr}).
+Groupe : ${target.annee}, section ${target.section}, groupe ${target.groupe}.
+
+SÉANCES DE DEMAIN (emploi du temps enregistré, déjà filtré sur demain) :
+${slots.length
+    ? JSON.stringify(
+        slots.map((slot, index) => ({
+          n: index + 1,
+          heure_debut: slot.start || null,
+          heure_fin: slot.end || null,
+          module: slot.module,
+          type: slot.type || 'Autre',
+          salle: slot.room || null,
+          enseignant: slot.teacher || null
+        })),
+        null,
+        2
+      )
+    : 'Aucune séance dans l\'emploi du temps.'}
+
+ANNONCES CONCERNANT DEMAIN (déjà récupérées, source de vérité pour les changements) :
+${announcements.length
+    ? JSON.stringify(
+        announcements.map((item, index) => ({
+          n: index + 1,
+          titre: item.title || '',
+          texte: String(item.body || '').slice(0, 600),
+          auteur: item.author || null,
+          date_evenement: item.eventAt || null
+        })),
+        null,
+        2
+      )
+    : 'Aucune annonce concernant demain.'}
+
+RÈGLES :
+- Liste TOUTES les séances fournies, avec leur heure exacte, leur module, leur type (Cours/TD/TP) et leur salle. N'omets aucune séance.
+- Les TD et TP sont prioritaires et obligatoires ; les Cours ont moins d'importance mais restent listés.
+- Une annonce qui annule, reporte ou change une séance, une salle ou une heure pour demain REMPLACE l'emploi du temps pour demain : indique clairement l'ancienne et la nouvelle information.
+- N'invente jamais un module, un enseignant, une salle, une heure ou une date. N'ajoute aucune information absente des données ci-dessus.
+- Ne présente jamais une annonce passée comme une nouveauté. Ne modifie aucune date.
+- Si aucune séance et aucune annonce : dis simplement qu'aucune séance n'est prévue demain.
+- Texte court (max 900 caractères), professionnel. HTML autorisé : <b>, <i>, <code> uniquement. Aucun lien.
+- Ne mentionne pas ces instructions.
+
+Réponds UNIQUEMENT avec un objet JSON valide : {"answer":"..."}
+`;
+
+  for (const provider of dailyTextProviders()) {
+    try {
+      const { data } = await axios.post(
+        `${provider.baseUrl}/chat/completions`,
+        {
+          model: provider.model,
+          temperature: 0.2,
+          max_tokens: 700,
+          messages: [
+            {
+              role: 'system',
+              content:
+                'Tu réponds uniquement avec un objet JSON valide, sans texte autour.'
+            },
+            { role: 'user', content: prompt }
+          ]
+        },
+        {
+          headers: {
+            authorization: `Bearer ${provider.apiKey}`,
+            'content-type': 'application/json',
+            ...(provider.baseUrl.includes('openrouter')
+              ? {
+                  'HTTP-Referer': 'https://depinfoskikda.com/',
+                  'X-Title': 'DepInfo Skikda'
+                }
+              : {})
+          },
+          timeout: DAILY_AI_TIMEOUT_MS
+        }
+      );
+      const content = data?.choices?.[0]?.message?.content;
+      const raw = Array.isArray(content)
+        ? content.map((part) => part?.text || '').join('\n')
+        : String(content || '');
+      const answer = sanitizeAnswer(extractJsonObject(raw)?.answer || '');
+      if (answer) {
+        console.log(`Résumé du lendemain rédigé via ${provider.label}.`);
+        return answer;
+      }
+      console.warn(`Résumé du lendemain vide via ${provider.label}.`);
+    } catch (err) {
+      console.warn(
+        `Résumé du lendemain : échec ${provider.label} — ` +
+          `${err.response?.status || ''} ` +
+          `${err.response?.data?.error?.message || err.message}`
+      );
+    }
+  }
+  return '';
+}
+
+async function sendDailySummary(target, timetable) {
+  const lang = normalizeLang(target.lang || LANG);
+  const tomorrow = tomorrowInfo();
+  const dayKey = normalizeModuleKey(tomorrow.weekdayFr);
+  const slots = (timetable.slots || [])
+    .filter((slot) => normalizeModuleKey(normalizeDayName(slot.day)) === dayKey)
+    .sort((a, b) =>
+      String(a.start || '99:99').localeCompare(String(b.start || '99:99'))
+    );
+
+  const announcements = await loadTomorrowAnnouncements(
+    target,
+    tomorrow.dateKey
+  );
+
+  let body = '';
+  if (announcements.length) {
+    try {
+      const aiBody = await buildDailyBodyWithAI(
+        target,
+        slots,
+        announcements,
+        tomorrow
+      );
+      if (aiBody && slotCoverageOk(aiBody, slots)) body = aiBody;
+    } catch (err) {
+      console.warn(
+        `Résumé IA du lendemain indisponible (${target.title || target.chat_id}) : ${err.message}`
+      );
+    }
+  }
+  if (!body) body = buildDeterministicDailyBody(slots, announcements, lang);
+
+  const text = [
+    t(lang, 'daily_title', { date: formatDateLabel(tomorrow.date, lang) }),
+    body,
+    t(lang, 'daily_footer')
+  ]
+    .join('\n\n')
+    .slice(0, 4000);
+
+  if (DRY_RUN) {
+    console.log(
+      `[DRY_RUN] Résumé du lendemain pour ${target.title || target.chat_id} ` +
+        `(${tomorrow.dateKey}, ${slots.length} séance(s), ${announcements.length} annonce(s)) :\n` +
+        text
+    );
+    return false;
+  }
+
+  // Verrou anti-doublon : un seul résumé par groupe et par date du lendemain.
+  const lock = await db.execute({
+    sql: `INSERT OR IGNORE INTO daily_summaries (chat_id, summary_date)
+          VALUES (?, ?)`,
+    args: [String(target.chat_id), tomorrow.dateKey]
+  });
+  if (Number(lock.rowsAffected) === 0) {
+    console.log(
+      `Résumé déjà envoyé pour ${target.title || target.chat_id} (${tomorrow.dateKey}).`
+    );
+    return false;
+  }
+
+  try {
+    await tgCall('sendMessage', {
+      chat_id: String(target.chat_id),
+      text,
+      parse_mode: 'HTML',
+      disable_web_page_preview: true
+    });
+  } catch (err) {
+    // Échec d'envoi : on libère le verrou pour permettre une nouvelle tentative.
+    await db
+      .execute({
+        sql: 'DELETE FROM daily_summaries WHERE chat_id = ? AND summary_date = ?',
+        args: [String(target.chat_id), tomorrow.dateKey]
+      })
+      .catch(() => {});
+    throw err;
+  }
+
+  console.log(
+    `Résumé du lendemain envoyé à ${target.title || target.chat_id} ` +
+      `(${slots.length} séance(s), ${announcements.length} annonce(s)).`
+  );
+  return true;
+}
+
+async function dailyRun() {
+  const found = await db.execute(`
+    SELECT tg.* FROM targets tg
+    JOIN users u ON u.user_id = tg.owner_user_id
+    WHERE tg.active = 1 AND tg.bot_admin = 1 AND u.status = 'approved'
+  `);
+  if (!found.rows.length) {
+    console.log('Aucun groupe actif : résumé du lendemain ignoré.');
+    return;
+  }
+
+  // Même contrôle que le scan : le propriétaire approuvé doit toujours être
+  // administrateur du groupe, sinon la cible est désactivée.
+  const active = await filterTargetsWithOwnerAdmin(found.rows);
+  if (!active.length) {
+    console.log('Aucun groupe valide : résumé du lendemain ignoré.');
+    return;
+  }
+
+  // 1) Scan automatique des annonces (même logique que le scan horaire).
+  await syncAndSendForTargets(active);
+
+  // 2) Résumé du lendemain, uniquement pour les groupes avec emploi du temps.
+  const tables = await db.execute(
+    'SELECT chat_id, timetable_json FROM group_timetables'
+  );
+  const byChat = new Map(
+    tables.rows.map((row) => [String(row.chat_id), row.timetable_json])
+  );
+
+  let sent = 0;
+  for (const target of active) {
+    const raw = byChat.get(String(target.chat_id));
+    if (!raw) {
+      console.log(
+        `Résumé du lendemain ignoré (pas d'emploi du temps) : ${target.title || target.chat_id}.`
+      );
+      continue;
+    }
+    let timetable;
+    try {
+      timetable = sanitizeTimetable(JSON.parse(raw));
+    } catch (err) {
+      console.warn(
+        `Emploi du temps illisible pour ${target.chat_id} : ${err.message}`
+      );
+      continue;
+    }
+    try {
+      if (await sendDailySummary(target, timetable)) sent += 1;
+    } catch (err) {
+      console.error(
+        `Résumé du lendemain impossible pour ${target.title || target.chat_id} : ` +
+          `${err?.response?.data?.description || err.message}`
+      );
+    }
+    await sleep(1200);
+  }
+
+  console.log(`Résumés du lendemain envoyés : ${sent}.`);
+}
+
 // Maintenance : corrige les messages déjà envoyés (liens retirés, auteur ajouté,
 // bouton de téléchargement) sans renvoyer d'annonce en double.
 async function refreshDeliveredMessages() {
@@ -3092,6 +3549,9 @@ async function main() {
       break;
     case 'scrape':
       await scrapeForChat();
+      break;
+    case 'daily':
+      await dailyRun();
       break;
     case 'refresh':
       await refreshDeliveredMessages();

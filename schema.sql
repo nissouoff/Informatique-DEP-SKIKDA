@@ -141,3 +141,13 @@ CREATE TABLE IF NOT EXISTS group_timetables (
   source_file_id TEXT,
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
+
+-- Résumé du lendemain envoyé chaque soir (20:00 heure d'Algérie) aux groupes
+-- qui possèdent un emploi du temps. La clé (groupe, date du lendemain) évite
+-- d'envoyer deux fois le même résumé si le job est relancé.
+CREATE TABLE IF NOT EXISTS daily_summaries (
+  chat_id TEXT NOT NULL,
+  summary_date TEXT NOT NULL,
+  sent_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (chat_id, summary_date)
+);

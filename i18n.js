@@ -200,6 +200,14 @@ const DICT = {
       '✅ Emploi du temps enregistré ({slots} créneau(x), {modules} module(s)). Aucun nouveau sujet à créer.',
     secgroupe_saved_created:
       '✅ Emploi du temps enregistré ({slots} créneau(x)).\n<b>{count} sujet(s) créé(s)</b> :\n{list}',
+    daily_title: '🗓️ <b>Résumé de demain — {date}</b>',
+    daily_sessions_header: '📚 <b>Séances prévues</b>',
+    daily_announcements_header: '📢 <b>Annonces pour demain</b>',
+    daily_no_sessions:
+      'Aucune séance prévue demain selon l\'emploi du temps enregistré.',
+    daily_footer:
+      'ℹ️ Programme prévu d\'après l\'emploi du temps et les dernières annonces — sous réserve de changement.',
+    daily_room: 'Salle {room}',
     command_start_desc: 'Démarrer, statut ou demande d\'accès',
     command_config_desc: 'Changer la promotion et le groupe',
     command_depinfoski_desc: 'Démarrer / relancer le scan des annonces',
@@ -406,6 +414,14 @@ const DICT = {
       '✅ Timetable saved ({slots} slot(s), {modules} module(s)). No new topics to create.',
     secgroupe_saved_created:
       '✅ Timetable saved ({slots} slot(s)).\n<b>{count} topic(s) created</b>:\n{list}',
+    daily_title: '🗓️ <b>Tomorrow\'s summary — {date}</b>',
+    daily_sessions_header: '📚 <b>Planned sessions</b>',
+    daily_announcements_header: '📢 <b>Announcements for tomorrow</b>',
+    daily_no_sessions:
+      'No session is planned tomorrow according to the saved timetable.',
+    daily_footer:
+      'ℹ️ Planned programme based on the timetable and the latest announcements — subject to change.',
+    daily_room: 'Room {room}',
     command_start_desc: 'Start, status or request access',
     command_config_desc: 'Change year and group',
     command_depinfoski_desc: 'Start / restart announcement scan',
@@ -611,6 +627,13 @@ const DICT = {
       '✅ تم حفظ جدول التوقيت ({slots} حصة، {modules} وحدة). لا توجد مواضيع جديدة.',
     secgroupe_saved_created:
       '✅ تم حفظ جدول التوقيت ({slots} حصة).\n<b>تم إنشاء {count} موضوع/مواضيع</b>:\n{list}',
+    daily_title: '🗓️ <b>ملخص الغد — {date}</b>',
+    daily_sessions_header: '📚 <b>الحصص المبرمجة</b>',
+    daily_announcements_header: '📢 <b>إعلانات الغد</b>',
+    daily_no_sessions: 'لا توجد حصة مبرمجة غدا حسب جدول التوقيت المحفوظ.',
+    daily_footer:
+      'ℹ️ البرنامج المتوقع حسب جدول التوقيت وآخر الإعلانات — قابل للتغيير.',
+    daily_room: 'قاعة {room}',
     command_start_desc: 'التشغيل أو الحالة أو طلب الوصول',
     command_config_desc: 'تغيير السنة والفوج',
     command_depinfoski_desc: 'تشغيل / إعادة تشغيل فحص الإعلانات',
