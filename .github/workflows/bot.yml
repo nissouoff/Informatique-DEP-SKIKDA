@@ -84,6 +84,10 @@ on:
         options:
           - '0'
           - '1'
+      daily_date:
+        description: 'Test du resume quotidien : date simulee AAAA-MM-JJ (dry_run=1 uniquement)'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -133,4 +137,5 @@ jobs:
           NOTICE_MESSAGE_ID: ${{ inputs.notice_message_id || '' }}
           NOTICE_TEXT: ${{ inputs.notice_text || '' }}
           DRY_RUN: ${{ inputs.dry_run || '0' }}
+          DAILY_DATE: ${{ inputs.daily_date || '' }}
         run: node bot-actions.js

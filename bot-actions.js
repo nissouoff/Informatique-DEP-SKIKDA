@@ -42,6 +42,9 @@ const ASK_MAX_LENGTH = 500;
 // Mode test privé : génère et enregistre les résumés, mais n'envoie/épingle
 // aucun message dans le groupe. Sert à valider un nouveau modèle sans risque.
 const DRY_RUN = process.env.DRY_RUN === '1';
+// Test du résumé quotidien : en dry run uniquement, permet de simuler la date
+// du « lendemain » (AAAA-MM-JJ) pour vérifier le rendu avec de vraies séances.
+const DAILY_DATE = process.env.DAILY_DATE || '';
 // Groupes où les annonces sont routées vers les sujets créés par /secgroupe.
 // (Pour l'instant, uniquement le groupe de test.)
 const TOPIC_ROUTING_CHAT_IDS = new Set(['-1005862366893']);
@@ -2623,15 +2626,24 @@ function algeriaDateKey(value) {
   }).format(new Date(iso));
 }
 
+function simulatedDailyDate() {
+  if (!DRY_RUN || !/^\d{4}-\d{2}-\d{2}$/.test(DAILY_DATE)) return null;
+  const date = new Date(`${DAILY_DATE}T00:00:00Z`);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
 function tomorrowInfo() {
-  const tomorrow = new Date(startOfToday().getTime() + 24 * 60 * 60 * 1000);
+  const simulated = simulatedDailyDate();
+  const tomorrow =
+    simulated || new Date(startOfToday().getTime() + 24 * 60 * 60 * 1000);
   return {
     date: tomorrow,
     dateKey: tomorrow.toISOString().slice(0, 10),
     weekdayFr: new Intl.DateTimeFormat('fr-FR', {
       timeZone: 'UTC',
       weekday: 'long'
-    }).format(tomorrow)
+    }).format(tomorrow),
+    simulated: Boolean(simulated)
   };
 }
 
@@ -2656,7 +2668,7 @@ function mentionsTomorrow(text) {
 // Annonces du cache qui concernent le lendemain : date d'événement = demain,
 // ou annonce récente qui parle explicitement de « demain » (changement de
 // salle/heure sans date d'événement exploitable).
-async function loadTomorrowAnnouncements(target, tomorrowKey) {
+async function loadTomorrowAnnouncements(target, tomorrowKey, options = {}) {
   const rows = await db.execute({
     sql: `SELECT a.title, a.body, a.author, a.published_date,
                  a.title AS base_title, a.body AS base_body,
@@ -2706,7 +2718,8 @@ async function loadTomorrowAnnouncements(target, tomorrowKey) {
     const publishedKey = published ? published.toISOString().slice(0, 10) : null;
     const isTomorrow = eventKey
       ? eventKey === tomorrowKey
-      : publishedKey === todayKey &&
+      : !options.simulated &&
+        publishedKey === todayKey &&
         mentionsTomorrow(
           `${item.title || ''}\n${item.body || ''}\n${item.baseBody || ''}`
         );
@@ -2924,7 +2937,8 @@ async function sendDailySummary(target, timetable) {
 
   const announcements = await loadTomorrowAnnouncements(
     target,
-    tomorrow.dateKey
+    tomorrow.dateKey,
+    { simulated: tomorrow.simulated }
   );
 
   let body = '';
