@@ -102,6 +102,19 @@ CREATE TABLE IF NOT EXISTS ask_locks (
   asked_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Cache des réponses /askdepinfo par groupe (réponse réutilisable).
+CREATE TABLE IF NOT EXISTS ask_cache (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id TEXT NOT NULL,
+  question_norm TEXT NOT NULL,
+  signature TEXT NOT NULL,
+  answer TEXT NOT NULL,
+  context_key TEXT NOT NULL,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_ask_cache_chat_sig ON ask_cache(chat_id, signature);
+CREATE INDEX IF NOT EXISTS idx_ask_cache_chat_q ON ask_cache(chat_id, question_norm);
+
 -- Invite envoyée quand /askdepinfo est utilisé sans question : le membre peut
 -- répondre à ce message avec sa question au lieu de retaper la commande.
 CREATE TABLE IF NOT EXISTS ask_prompts (

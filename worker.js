@@ -1,5 +1,9 @@
 import { createClient } from '@libsql/client/web';
 import { t, langOf, LANGUAGES } from './i18n.js';
+import {
+  normalizeAskText,
+  buildAskSignature
+} from './ask-shared.js';
 
 const PROMOTIONS = [
   'licence1',
@@ -105,6 +109,17 @@ const SCHEMA_STATEMENTS = [
     chat_id TEXT PRIMARY KEY,
     asked_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
   )`,
+  `CREATE TABLE IF NOT EXISTS ask_cache (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id TEXT NOT NULL,
+    question_norm TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    context_key TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_ask_cache_chat_sig ON ask_cache(chat_id, signature)`,
+  `CREATE INDEX IF NOT EXISTS idx_ask_cache_chat_q ON ask_cache(chat_id, question_norm)`,
   `CREATE TABLE IF NOT EXISTS ask_prompts (
     chat_id TEXT NOT NULL,
     user_id TEXT NOT NULL,
@@ -1077,6 +1092,101 @@ function askQuestionFromText(text) {
     .trim();
 }
 
+async function getAskContextKey(db, chatId, target) {
+  let timetableUpdated = 'none';
+  try {
+    const tt = await db.execute({
+      sql: 'SELECT updated_at FROM group_timetables WHERE chat_id = ?',
+      args: [String(chatId)]
+    });
+    timetableUpdated = String(tt.rows[0]?.updated_at || 'none');
+  } catch {}
+  let latestAnnouncementId = 0;
+  try {
+    const ann = await db.execute({
+      sql: `SELECT a.id
+            FROM announcements a
+            LEFT JOIN announcement_variants v
+              ON v.hash = a.hash AND v.section = ? AND v.groupe = ?
+            WHERE a.annee = ?
+              AND (v.is_relevant = 1 OR (v.hash IS NULL AND a.is_relevant = 1))
+            ORDER BY a.id DESC LIMIT 1`,
+      args: [
+        String(target.section || '1'),
+        String(target.groupe || '4'),
+        String(target.annee)
+      ]
+    });
+    latestAnnouncementId = Number(ann.rows[0]?.id || 0);
+  } catch {}
+  return `${timetableUpdated}|${latestAnnouncementId}`;
+}
+
+async function getAskModuleNames(db, chatId) {
+  try {
+    const rows = await db.execute({
+      sql: 'SELECT timetable_json FROM group_timetables WHERE chat_id = ?',
+      args: [String(chatId)]
+    });
+    const raw = rows.rows[0]?.timetable_json;
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    const slots = Array.isArray(parsed?.slots) ? parsed.slots : [];
+    return [...new Set(slots.map((s) => String(s?.module || '').trim()).filter(Boolean))];
+  } catch {
+    return [];
+  }
+}
+
+function escapeAskHtml(value) {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+async function findCachedAskAnswer(db, { chatId, question, target }) {
+  const questionNorm = normalizeAskText(question);
+  if (!questionNorm) return null;
+
+  const contextKey = await getAskContextKey(db, chatId, target);
+
+  // 1) Même question normalisée (hit exact)
+  try {
+    const exact = await db.execute({
+      sql: `SELECT answer, signature FROM ask_cache
+            WHERE chat_id = ? AND context_key = ? AND question_norm = ?
+            ORDER BY id DESC LIMIT 1`,
+      args: [String(chatId), contextKey, questionNorm]
+    });
+    if (exact.rows[0]?.answer) {
+      return { answer: String(exact.rows[0].answer), hit: 'exact', contextKey, questionNorm };
+    }
+  } catch {}
+
+  // 2) Même thème/raison (signature)
+  try {
+    const moduleNames = await getAskModuleNames(db, chatId);
+    const signature = buildAskSignature(question, moduleNames);
+    // ne pas réutiliser un cache trop générique
+    const generic = signature.startsWith('intent=general|day=none|mods=none');
+    if (!generic) {
+      const bySig = await db.execute({
+        sql: `SELECT answer FROM ask_cache
+              WHERE chat_id = ? AND context_key = ? AND signature = ?
+              ORDER BY id DESC LIMIT 1`,
+        args: [String(chatId), contextKey, signature]
+      });
+      if (bySig.rows[0]?.answer) {
+        return { answer: String(bySig.rows[0].answer), hit: 'signature', contextKey, questionNorm, signature };
+      }
+    }
+    return { hit: null, contextKey, questionNorm, signature };
+  } catch {
+    return { hit: null, contextKey, questionNorm, signature: null };
+  }
+}
+
 // /askdepinfo : ouvert à tous les membres du groupe. La question est traitée
 // immédiatement par le Worker (message « vivant » + verrou de 60 s), puis le
 // vrai travail (emploi du temps + annonces en cache + IA) est fait par le
@@ -1166,6 +1276,38 @@ async function handleAskDepinfo(msg, env, db) {
       parse_mode: 'HTML'
     }).catch(() => {});
     return;
+  }
+
+  // Cache: si la même question (ou même thème) a déjà une réponse valide
+  // pour ce groupe et le même contexte (emploi du temps/annonces), répondre
+  // directement sans relancer le workflow.
+  if (question && !photoFileId) {
+    try {
+      const cached = await findCachedAskAnswer(db, {
+        chatId: String(chat.id),
+        question,
+        target
+      });
+      if (cached?.hit && cached?.answer) {
+        await tg(env, 'sendMessage', {
+          chat_id: chat.id,
+          text:
+            t(lang, 'ask_answer', {
+              name: escapeAskHtml(displayName),
+              answer: String(cached.answer)
+            }) +
+            `\n\n<i>${lang === 'ar' ? '⚡ إجابة من الذاكرة (نفس السؤال/نفس الموضوع).' : lang === 'en' ? '⚡ Cached answer (same question/topic).' : '⚡ Réponse en cache (même question/sujet).'}</i>`,
+          parse_mode: 'HTML',
+          reply_to_message_id: msg.message_id,
+          allow_sending_without_reply: true,
+          disable_web_page_preview: true
+        });
+        console.log(`ASK cache hit (${cached.hit}) pour ${chat.id}: ${question}`);
+        return;
+      }
+    } catch (err) {
+      console.warn(`ASK cache lookup failed: ${err?.message || err}`);
+    }
   }
 
   // Verrou atomique : une seule question acceptée par groupe toutes les 60 s.

@@ -10,6 +10,10 @@ import {
   buildTopicRouterPrompt,
   parseTopicRoute
 } from './topic-router.js';
+import {
+  normalizeAskText as normalizeAskTextShared,
+  buildAskSignature as buildAskSignatureShared
+} from './ask-shared.js';
 
 const TARGET_URL = 'https://depinfoskikda.com/';
 const TELEGRAM_TOKEN = process.env.TELEGRAM_TOKEN;
@@ -2890,6 +2894,68 @@ async function answerQuestionInner() {
       `(emploi du temps: ${timetable ? timetable.slots.length : 0} créneau(x), ` +
       `${selected.length} annonce(s), photo: ${photoText ? 'oui' : 'non'}).`
   );
+
+  // Sauvegarder en cache pour répondre directement aux mêmes questions/sujets.
+  try {
+    if (!PHOTO_FILE_ID && question) {
+      const questionNorm = normalizeAskTextShared(question);
+      const moduleNames = Array.isArray(timetable?.slots)
+        ? [...new Set(timetable.slots.map((s) => String(s?.module || '').trim()).filter(Boolean))]
+        : [];
+      const signature = buildAskSignatureShared(question, moduleNames);
+
+      let timetableUpdated = 'none';
+      try {
+        const tt = await db.execute({
+          sql: 'SELECT updated_at FROM group_timetables WHERE chat_id = ?',
+          args: [CHAT_ID]
+        });
+        timetableUpdated = String(tt.rows[0]?.updated_at || 'none');
+      } catch {}
+      let latestAnnouncementId = 0;
+      try {
+        const ann = await db.execute({
+          sql: `SELECT a.id
+                FROM announcements a
+                LEFT JOIN announcement_variants v
+                  ON v.hash = a.hash AND v.section = ? AND v.groupe = ?
+                WHERE a.annee = ?
+                  AND (v.is_relevant = 1 OR (v.hash IS NULL AND a.is_relevant = 1))
+                ORDER BY a.id DESC LIMIT 1`,
+          args: [
+            String(target.section || '1'),
+            String(target.groupe || '4'),
+            String(target.annee)
+          ]
+        });
+        latestAnnouncementId = Number(ann.rows[0]?.id || 0);
+      } catch {}
+      const contextKey = `${timetableUpdated}|${latestAnnouncementId}`;
+
+      // éviter doublons exacts pour le même contexte
+      await db.execute({
+        sql: `DELETE FROM ask_cache WHERE chat_id = ? AND context_key = ? AND question_norm = ?`,
+        args: [CHAT_ID, contextKey, questionNorm]
+      });
+      await db.execute({
+        sql: `INSERT INTO ask_cache (chat_id, question_norm, signature, answer, context_key)
+              VALUES (?, ?, ?, ?, ?)`,
+        args: [CHAT_ID, questionNorm, signature, answer, contextKey]
+      });
+      // garder le cache propre (par groupe)
+      await db.execute({
+        sql: `DELETE FROM ask_cache
+              WHERE chat_id = ?
+                AND id NOT IN (
+                  SELECT id FROM ask_cache WHERE chat_id = ? ORDER BY id DESC LIMIT 50
+                )`,
+        args: [CHAT_ID, CHAT_ID]
+      });
+      console.log(`ASK cache saved (${signature})`);
+    }
+  } catch (err) {
+    console.warn(`ASK cache save failed: ${err?.message || err}`);
+  }
 }
 
 async function answerQuestion() {
