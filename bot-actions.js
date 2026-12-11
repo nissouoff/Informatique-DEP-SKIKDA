@@ -3523,14 +3523,6 @@ function slotCoverageOk(text, slots) {
 // Fournisseurs texte pour le résumé (non-streaming, avec timeout dur).
 function dailyTextProviders() {
   const providers = [];
-  if (ORCAROUTER_API_KEY) {
-    providers.push({
-      label: 'orcarouter',
-      baseUrl: 'https://api.orcarouter.ai/v1',
-      apiKey: ORCAROUTER_API_KEY,
-      model: 'z-ai/glm-5.3-flash-free'
-    });
-  }
   if (OPENROUTER_API_KEY) {
     providers.push({
       label: 'openrouter',
@@ -3542,6 +3534,20 @@ function dailyTextProviders() {
       label: 'openrouter-gemma',
       baseUrl: 'https://openrouter.ai/api/v1',
       apiKey: OPENROUTER_API_KEY,
+      model: 'google/gemma-4-26b-a4b-it:free'
+    });
+  }
+  if (OPENROUTER_API_KEY_SSS) {
+    providers.push({
+      label: 'openrouter-sss',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      apiKey: OPENROUTER_API_KEY_SSS,
+      model: 'nvidia/nemotron-3.5-lightning:free'
+    });
+    providers.push({
+      label: 'openrouter-sss-gemma',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      apiKey: OPENROUTER_API_KEY_SSS,
       model: 'google/gemma-4-26b-a4b-it:free'
     });
   }
