@@ -1898,6 +1898,9 @@ function sanitizeAnswer(text) {
   value = value.replace(/^[ \t]*#{1,6}[ \t]*/gm, '');
   value = value.replace(/^(?:réponse|reponse|answer|الجواب|الإجابة)\s*[:：-]\s*/i, '');
   value = value.replace(/[ \t]+\n/g, '\n');
+  value = value.replace(/[.]{3,}/g, '...');
+  value = value.replace(/\.{2}(?!\.)/g, '.');
+  value = value.replace(/[ \t]{2,}/g, ' ');
   value = value.replace(/\n{3,}/g, '\n\n').trim();
   return value.slice(0, 900);
 }
@@ -2555,8 +2558,16 @@ RÈGLES IMPORTANTES :
 - Réponds en DARIJA ALGÉRIENNE écrite en ARABE (script arabe), même si la question est écrite en arabizi/latin. Exemple de style: "ماكاش ميكرو تاع ..." / "الميكرو تاع ... نهار ...".
 - Si la question est clairement en français, réponds en français. Si elle est clairement en anglais, réponds en anglais.
 - Réponds UNIQUEMENT à ce qui est demandé. Pas de blabla, pas de résumé du programme, pas de séances/annonces hors sujet.
-- Réponse très courte et lisible (idéalement 1 à 3 lignes). Va droit au but.
-- Format Telegram simple : <b>gras</b> seulement pour les infos clés (module/date/heure/salle). Pas de longues listes inutiles.
+- Réponse courte, claire, bien organisée et facile à lire.
+- Format Telegram propre :
+  - Si 1 seul résultat : 1 à 2 lignes max.
+  - Si plusieurs résultats : une ligne par élément avec "•".
+  - Mets en <b>gras</b> le module et la date/heure.
+  - Exemple de forme :
+    <b>الميكرو تاع هاد السمانة:</b>
+    • <b>Architecture des ordinateurs</b> — الثلاثاء 15/12/2026، 14:00
+    • <b>Gestion de projet</b> — الثلاثاء 15/12/2026، 08:30 (Amphi 2)
+- N'utilise pas deux langues mélangées dans la même phrase sauf le nom du module/salle si nécessaire. Garde le même style sur toute la réponse.
 - N'écris aucun lien et aucun HTML autre que <b>, <i> et <code>.
 
 CAS MICRO/EXAMEN/CONTRÔLE/INTERRO :
