@@ -18,6 +18,7 @@ import {
 const TARGET_URL = 'https://depinfoskikda.com/';
 const TELEGRAM_TOKEN = process.env.TELEGRAM_TOKEN;
 const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY;
+const OPENROUTER_API_KEY_SSS = process.env.OPENROUTER_API_KEY_SSS || '';
 const ADMIN_CHAT_ID = process.env.ADMIN_CHAT_ID;
 
 const MODE = process.env.MODE || 'scheduled';
@@ -62,10 +63,21 @@ if (!process.env.TURSO_DATABASE_URL || !process.env.TURSO_AUTH_TOKEN) {
 
 const TG_API = `https://api.telegram.org/bot${TELEGRAM_TOKEN}`;
 const openrouter = new OpenRouter({ apiKey: OPENROUTER_API_KEY });
+const openrouterSSS = OPENROUTER_API_KEY_SSS
+  ? new OpenRouter({ apiKey: OPENROUTER_API_KEY_SSS })
+  : null;
 const db = createClient({
   url: process.env.TURSO_DATABASE_URL,
   authToken: process.env.TURSO_AUTH_TOKEN
 });
+
+function isRateLimitOrQuotaError(err) {
+  const status = err?.status || err?.response?.status;
+  const msg = String(err?.message || err?.response?.data?.error?.message || err?.error?.message || '').toLowerCase();
+  return status === 429 || status === 402 || status === 403
+    || msg.includes('rate limit') || msg.includes('quota') || msg.includes('capacity')
+    || msg.includes('insufficient') || msg.includes('credit');
+}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -2627,27 +2639,42 @@ Réponds UNIQUEMENT avec un JSON valide :
 {"intent":"studies","found":true,"answer":"..."}
 `;
 
-  const stream = await openrouter.chat.send({
-    chatRequest: {
-      model: 'nvidia/nemotron-3.5-lightning:free',
-      messages: [
-        {
-          role: 'system',
-          content:
-            'Tu comprends la question puis réponds uniquement avec un objet JSON valide. Réponse courte, directe. Darija/arabizi -> répondre en darija algérienne en écriture arabe.'
-        },
-        { role: 'user', content: prompt }
-      ],
-      stream: true
-    }
-  });
+  const clients = [
+    { label: 'openrouter', client: openrouter },
+    ...(openrouterSSS ? [{ label: 'openrouter-sss', client: openrouterSSS }] : [])
+  ];
 
-  let raw = '';
-  for await (const chunk of stream) {
-    const delta = chunk.choices[0]?.delta?.content;
-    if (delta) raw += delta;
+  let lastErr = null;
+  for (const entry of clients) {
+    try {
+      const stream = await entry.client.chat.send({
+        chatRequest: {
+          model: 'nvidia/nemotron-3.5-lightning:free',
+          messages: [
+            {
+              role: 'system',
+              content:
+                'Tu comprends la question puis réponds uniquement avec un objet JSON valide. Réponse courte, directe. Darija/arabizi -> répondre en darija algérienne en écriture arabe.'
+            },
+            { role: 'user', content: prompt }
+          ],
+          stream: true
+        }
+      });
+
+      let raw = '';
+      for await (const chunk of stream) {
+        const delta = chunk.choices[0]?.delta?.content;
+        if (delta) raw += delta;
+      }
+      return extractJsonObject(raw);
+    } catch (err) {
+      lastErr = err;
+      console.warn(`ASK AI échec ${entry.label}: ${err?.message || err}`);
+      // en cas de quota/rate limit on tente le compte SSS, sinon on tente quand même le suivant
+    }
   }
-  return extractJsonObject(raw);
+  throw lastErr || new Error('ASK AI indisponible');
 }
 
 // Isole les annonces du groupe/section du chat qui pose la question. Les
@@ -2880,6 +2907,16 @@ async function answerQuestionInner() {
     result.found === 0 ||
     !answer
   ) {
+    const sentMedia = await sendMatchingMediaForAsk({
+      chatId: CHAT_ID,
+      question: effectiveQuestion,
+      focus,
+      timetable
+    }).catch(() => 0);
+    if (sentMedia > 0) {
+      console.log(`ASK media envoyés (sans réponse texte): ${sentMedia}`);
+      return;
+    }
     await sendAskMessage('ask_no_answer', {}, { reply: true });
     return;
   }
@@ -2955,6 +2992,21 @@ async function answerQuestionInner() {
     }
   } catch (err) {
     console.warn(`ASK cache save failed: ${err?.message || err}`);
+  }
+
+  // Envoyer les médias (photo/PDF) analysés qui correspondent à la demande.
+  try {
+    const sentMedia = await sendMatchingMediaForAsk({
+      chatId: CHAT_ID,
+      question: effectiveQuestion,
+      focus,
+      timetable
+    });
+    if (sentMedia > 0) {
+      console.log(`ASK media envoyés: ${sentMedia}`);
+    }
+  } catch (err) {
+    console.warn(`ASK media send failed: ${err?.message || err}`);
   }
 }
 
@@ -3916,14 +3968,6 @@ Règles :
 
 function visionProviders() {
   const providers = [];
-  if (ORCAROUTER_API_KEY) {
-    providers.push({
-      label: 'orcarouter',
-      baseUrl: 'https://api.orcarouter.ai/v1',
-      apiKey: ORCAROUTER_API_KEY,
-      model: 'z-ai/glm-5.3-flash-free'
-    });
-  }
   if (OPENROUTER_API_KEY) {
     providers.push({
       label: 'openrouter',
@@ -3935,6 +3979,20 @@ function visionProviders() {
       label: 'openrouter-free',
       baseUrl: 'https://openrouter.ai/api/v1',
       apiKey: OPENROUTER_API_KEY,
+      model: 'google/gemma-4-26b-a4b-it:free'
+    });
+  }
+  if (OPENROUTER_API_KEY_SSS) {
+    providers.push({
+      label: 'openrouter-sss',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      apiKey: OPENROUTER_API_KEY_SSS,
+      model: 'z-ai/glm-5.3-flash'
+    });
+    providers.push({
+      label: 'openrouter-sss-free',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      apiKey: OPENROUTER_API_KEY_SSS,
       model: 'google/gemma-4-26b-a4b-it:free'
     });
   }
@@ -4397,6 +4455,310 @@ async function runSecgroupe() {
   }
 }
 
+
+async function downloadTelegramFileAsBase64(fileId, maxBytes = 20 * 1024 * 1024) {
+  const file = await tgCall('getFile', { file_id: fileId });
+  if (!file?.file_path) throw new Error('getFile: file_path manquant');
+  const url = `https://api.telegram.org/file/bot${TELEGRAM_TOKEN}/${file.file_path}`;
+  const { data } = await axios.get(url, {
+    responseType: 'arraybuffer',
+    timeout: 60000,
+    maxContentLength: maxBytes
+  });
+  return Buffer.from(data).toString('base64');
+}
+
+const DEP_ANALYSE_PROMPT = `Tu analyses un média envoyé dans un groupe universitaire (informatique, Algérie).
+Objectif: identifier de quoi il s'agit et pour quel module.
+
+Réponds UNIQUEMENT en JSON valide:
+{
+  "kind": "cours|td|tp|examen|sujet|correction|resume|autre",
+  "module": "nom du module si visible/sûr sinon null",
+  "title": "titre court utile",
+  "description": "description très courte (1-2 phrases max, faits utiles seulement)"
+}
+
+Règles:
+- kind:
+  - "examen" pour examen/micro/contrôle/interro/sujet d'examen
+  - "td" pour TD/exercices de TD
+  - "tp" pour TP/travaux pratiques
+  - "cours" pour cours/support/polycopié
+  - "sujet" pour sujet/énoncé sans correction
+  - "correction" pour corrigé
+  - "resume" pour résumé/fiche
+  - "autre" sinon
+- module: recopie le nom tel qu'il apparaît (ex: "Architecture des ordinateurs", "ASD", "Gestion de projet"). Si incertain, null.
+- N'invente rien. Utilise seulement ce que tu vois + la légende/nom de fichier fournis.
+- description en français, courte.`;
+
+async function classifyMediaWithVision({ dataUrl, caption, fileName, mediaType }) {
+  const contextText = [
+    `Type média: ${mediaType}`,
+    fileName ? `Nom fichier: ${fileName}` : null,
+    caption ? `Légende: ${caption}` : null
+  ].filter(Boolean).join('\n');
+
+  const prompt = `${DEP_ANALYSE_PROMPT}\n\nCONTEXTE:\n${contextText || 'Aucun'}`;
+
+  let lastError = null;
+  for (const provider of visionProviders()) {
+    try {
+      const raw = await requestVisionText(provider, prompt, dataUrl, 900);
+      const obj = extractJsonObject(raw);
+      if (obj && typeof obj === 'object') {
+        const kind = String(obj.kind || '').toLowerCase().trim();
+        const allowed = new Set(['cours','td','tp','examen','sujet','correction','resume','autre']);
+        return {
+          kind: allowed.has(kind) ? kind : 'autre',
+          module: obj.module ? String(obj.module).trim().slice(0, 120) : null,
+          title: obj.title ? String(obj.title).trim().slice(0, 160) : null,
+          description: obj.description ? String(obj.description).trim().slice(0, 500) : null,
+          provider: provider.label
+        };
+      }
+    } catch (err) {
+      lastError = err;
+      const status = err?.response?.status;
+      console.warn(`Depanalyse vision échec ${provider.label}: ${status || ''} ${err?.response?.data?.error?.message || err.message}`);
+      if (status === 429 || status === 402 || status === 403) {
+        await sleep(8000);
+      } else {
+        await sleep(1500);
+      }
+    }
+  }
+  if (lastError) throw lastError;
+  return { kind: 'autre', module: null, title: null, description: null, provider: null };
+}
+
+function classifyMediaFromTextOnly({ caption, fileName }) {
+  const text = normalizeAskText(`${fileName || ''} ${caption || ''}`);
+  let kind = 'autre';
+  if (/\b(micro|exam|examen|controle|interro|test|partiel|cc)\b/.test(text)) kind = 'examen';
+  else if (/\b(td|travaux diriges|exercice)\b/.test(text)) kind = 'td';
+  else if (/\b(tp|travaux pratiques)\b/.test(text)) kind = 'tp';
+  else if (/\b(corrige|correction)\b/.test(text)) kind = 'correction';
+  else if (/\b(cours|polycopie|chapitre|support)\b/.test(text)) kind = 'cours';
+  else if (/\b(sujet|enonce)\b/.test(text)) kind = 'sujet';
+  else if (/\b(resume|fiche)\b/.test(text)) kind = 'resume';
+  return {
+    kind,
+    module: null,
+    title: caption || fileName || null,
+    description: caption ? String(caption).slice(0, 300) : (fileName ? `Fichier: ${fileName}` : null),
+    provider: 'text-only'
+  };
+}
+
+
+function normalizeMediaKind(value) {
+  const k = String(value || '').toLowerCase().trim();
+  const allowed = new Set(['cours','td','tp','examen','sujet','correction','resume','autre','photo','document']);
+  return allowed.has(k) ? k : 'autre';
+}
+
+function mediaKindMatchesFocus(kind, focus) {
+  const k = normalizeMediaKind(kind);
+  const wantsExam = focus?.wants?.includes('exam');
+  const wantsTd = focus?.wants?.includes('td');
+  const wantsTp = focus?.wants?.includes('tp');
+  const wantsCours = focus?.wants?.includes('cours');
+  const askedSpecific = wantsExam || wantsTd || wantsTp || wantsCours;
+  if (!askedSpecific) return true; // question générale sur module => envoyer tout ce qui match le module
+  if (wantsExam && (k === 'examen' || k === 'sujet' || k === 'correction')) return true;
+  if (wantsTd && k === 'td') return true;
+  if (wantsTp && k === 'tp') return true;
+  if (wantsCours && (k === 'cours' || k === 'resume')) return true;
+  return false;
+}
+
+async function sendMatchingMediaForAsk({ chatId, question, focus, timetable }) {
+  try {
+    const rows = await db.execute({
+      sql: `SELECT id, message_id, file_id, media_type, mime_type, file_name, caption, kind, module, description
+            FROM group_media
+            WHERE chat_id = ? AND analyzed = 1
+            ORDER BY id DESC
+            LIMIT 80`,
+      args: [String(chatId)]
+    });
+    const items = rows.rows || [];
+    if (!items.length) return 0;
+
+    const qNorm = normalizeAskText(question);
+    const moduleNames = Array.isArray(timetable?.slots)
+      ? [...new Set(timetable.slots.map((s) => String(s?.module || '').trim()).filter(Boolean))]
+      : [];
+    const focusModules = (focus?.modules && focus.modules.length) ? focus.modules : detectAskModules(question, timetable, []);
+
+    // si la question ne vise ni module ni type de ressource, ne rien envoyer
+    const wantsResource = (focus?.wants || []).some((w) => ['exam','td','tp','cours','schedule'].includes(w)) || /sujet|support|polycopie|cours|td|tp|micro|exam|resume|fiche|ملف|وثيقة|pdf|photo/.test(qNorm);
+    if (!focusModules.length && !wantsResource) return 0;
+
+    const matched = [];
+    for (const item of items) {
+      const kind = normalizeMediaKind(item.kind);
+      if (!mediaKindMatchesFocus(kind, focus)) continue;
+
+      const hay = `${item.module || ''} ${item.description || ''} ${item.caption || ''} ${item.file_name || ''}`;
+      let moduleOk = false;
+      if (focusModules.length) {
+        moduleOk = focusModules.some((m) => scoreModuleMatch(normalizeAskText(hay), m) >= 45 || normalizeAskText(hay).includes(normalizeAskText(m)));
+      } else {
+        // pas de module détecté, mais question ressource: accepter si type correspond bien
+        moduleOk = wantsResource;
+      }
+      if (!moduleOk) continue;
+      matched.push(item);
+    }
+
+    // dédupe par file_id
+    const seen = new Set();
+    const unique = [];
+    for (const item of matched) {
+      const key = String(item.file_id || item.id);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      unique.push(item);
+    }
+
+    const toSend = unique.slice(0, 6);
+    for (const item of toSend) {
+      const captionParts = [];
+      if (item.module) captionParts.push(`Module: ${item.module}`);
+      if (item.kind) captionParts.push(`Type: ${item.kind}`);
+      if (item.description) captionParts.push(String(item.description));
+      const caption = captionParts.join('\n').slice(0, 1000) || undefined;
+      try {
+        if (String(item.media_type) === 'photo' || String(item.mime_type || '').startsWith('image/')) {
+          await tgCall('sendPhoto', {
+            chat_id: String(chatId),
+            photo: item.file_id,
+            caption,
+            reply_to_message_id: QUESTION_MESSAGE_ID || undefined,
+            allow_sending_without_reply: true
+          });
+        } else {
+          await tgCall('sendDocument', {
+            chat_id: String(chatId),
+            document: item.file_id,
+            caption,
+            reply_to_message_id: QUESTION_MESSAGE_ID || undefined,
+            allow_sending_without_reply: true
+          });
+        }
+        await sleep(1200);
+      } catch (err) {
+        console.warn(`Envoi média ${item.id} impossible: ${err?.message || err}`);
+      }
+    }
+    return toSend.length;
+  } catch (err) {
+    console.warn(`sendMatchingMediaForAsk: ${err?.message || err}`);
+    return 0;
+  }
+}
+async function runDepanalyse() {
+  if (!CHAT_ID) {
+    console.log('depanalyse: CHAT_ID manquant.');
+    return;
+  }
+  const lang = normalizeLang(LANG);
+
+  const rows = await db.execute({
+    sql: `SELECT id, chat_id, message_id, file_id, media_type, mime_type, file_name, caption
+          FROM group_media
+          WHERE chat_id = ? AND analyzed = 0
+          ORDER BY id ASC
+          LIMIT 100`,
+    args: [String(CHAT_ID)]
+  });
+  const items = rows.rows || [];
+  if (!items.length) {
+    await tgCall('sendMessage', {
+      chat_id: CHAT_ID,
+      text: lang === 'ar'
+        ? '✅ لا يوجد ملفات/صور جديدة للتحليل.'
+        : lang === 'en'
+          ? '✅ No new photos/PDFs to analyze.'
+          : '✅ Aucun nouveau média (photo/PDF) à analyser.',
+      parse_mode: 'HTML'
+    }).catch(() => {});
+    return;
+  }
+
+  let ok = 0;
+  let failed = 0;
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    try {
+      let result = null;
+      const mediaType = String(item.media_type || 'photo');
+      const mime = String(item.mime_type || (mediaType === 'photo' ? 'image/jpeg' : 'application/pdf'));
+      const fileName = item.file_name ? String(item.file_name) : null;
+      const caption = item.caption ? String(item.caption) : null;
+
+      if (mediaType === 'photo' || mime.startsWith('image/')) {
+        const base64 = await downloadTelegramFileAsBase64(item.file_id);
+        const dataUrl = `data:${mime.startsWith('image/') ? mime : 'image/jpeg'};base64,${base64}`;
+        result = await classifyMediaWithVision({ dataUrl, caption, fileName, mediaType: 'photo' });
+      } else {
+        // PDF: tentative vision (data url pdf) puis fallback texte.
+        try {
+          const base64 = await downloadTelegramFileAsBase64(item.file_id);
+          const dataUrl = `data:application/pdf;base64,${base64}`;
+          result = await classifyMediaWithVision({ dataUrl, caption, fileName, mediaType: 'pdf' });
+        } catch (err) {
+          console.warn(`Depanalyse PDF vision impossible, fallback texte: ${err?.message || err}`);
+          result = classifyMediaFromTextOnly({ caption, fileName });
+        }
+      }
+
+      await db.execute({
+        sql: `UPDATE group_media
+              SET kind = ?, module = ?, description = ?, analyzed = 1
+              WHERE id = ?`,
+        args: [
+          result.kind || 'autre',
+          result.module || null,
+          result.description || (result.title || null),
+          item.id
+        ]
+      });
+      ok += 1;
+      console.log(`Depanalyse OK #${item.id} (${result.provider || 'n/a'}) kind=${result.kind} module=${result.module || '-'}`);
+    } catch (err) {
+      failed += 1;
+      console.warn(`Depanalyse échec #${item.id}: ${err?.message || err}`);
+      // on marque comme analysé pour éviter boucle infinie, mais avec info minimale
+      try {
+        const fallback = classifyMediaFromTextOnly({ caption: item.caption, fileName: item.file_name });
+        await db.execute({
+          sql: `UPDATE group_media SET kind = ?, module = ?, description = ?, analyzed = 1 WHERE id = ?`,
+          args: [fallback.kind || 'autre', null, fallback.description || null, item.id]
+        });
+      } catch {}
+    }
+
+    // Douceur / anti-rate-limit
+    await sleep(7000);
+  }
+
+  const summary = lang === 'ar'
+    ? `✅ <b>اكتمل التحليل</b>\n\n• الملفات التي تم تحليلها: <b>${ok}</b>\n• أخطاء: <b>${failed}</b>\n\nيمكنك الآن السؤال عبر /askdepinfo وسأرسل لك الملفات/الصور المتعلقة بالموديل أو TD/TP/المحاضرة.`
+    : lang === 'en'
+      ? `✅ <b>Analysis completed</b>\n\n• Media analyzed: <b>${ok}</b>\n• Errors: <b>${failed}</b>\n\nYou can now ask with /askdepinfo and I will send matching photos/PDFs for the module/TD/TP/course.`
+      : `✅ <b>Analyse terminée</b>\n\n• Médias analysés : <b>${ok}</b>\n• Erreurs : <b>${failed}</b>\n\nTu peux maintenant demander avec /askdepinfo (TD, TP, cours, sujet, module...) et j’enverrai les médias correspondants.`;
+
+  await tgCall('sendMessage', {
+    chat_id: CHAT_ID,
+    text: summary,
+    parse_mode: 'HTML'
+  }).catch(() => {});
+}
 async function main() {
   await ensureSchema();
   console.log(`Mode : ${MODE}`);
@@ -4422,6 +4784,9 @@ async function main() {
       break;
     case 'secgroupe':
       await runSecgroupe();
+      break;
+    case 'depanalyse':
+      await runDepanalyse();
       break;
     case 'notice':
       await sendNotice();

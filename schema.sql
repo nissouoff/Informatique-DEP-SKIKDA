@@ -155,6 +155,26 @@ CREATE TABLE IF NOT EXISTS group_timetables (
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Médias (photos/PDF) détectés dans les groupes pour /depanalyse et /askdepinfo.
+CREATE TABLE IF NOT EXISTS group_media (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id TEXT NOT NULL,
+  message_id INTEGER,
+  file_id TEXT NOT NULL,
+  file_unique_id TEXT,
+  media_type TEXT NOT NULL, -- photo | document
+  mime_type TEXT,
+  file_name TEXT,
+  caption TEXT,
+  kind TEXT,                -- cours | td | tp | examen | sujet | autre
+  module TEXT,
+  description TEXT,
+  analyzed INTEGER DEFAULT 0,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_group_media_chat ON group_media(chat_id, analyzed, id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_group_media_unique ON group_media(chat_id, file_unique_id);
+
 -- Résumé du lendemain envoyé chaque soir (20:00 heure d'Algérie) aux groupes
 -- qui possèdent un emploi du temps. La clé (groupe, date du lendemain) évite
 -- d'envoyer deux fois le même résumé si le job est relancé.

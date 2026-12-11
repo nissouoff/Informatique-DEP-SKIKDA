@@ -19,6 +19,7 @@ on:
           - refresh
           - ask
           - secgroupe
+          - depanalyse
           - notice
       action:
         description: 'approve ou reject (admin_decision)'
@@ -121,6 +122,7 @@ jobs:
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_API_KEY_SSS: ${{ secrets.OPENROUTER_API_KEY_SSS }}
           ORCAROUTER_API_KEY: ${{ secrets.ORCAROUTER_API_KEY }}
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}

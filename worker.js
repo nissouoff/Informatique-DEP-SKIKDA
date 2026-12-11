@@ -149,6 +149,24 @@ const SCHEMA_STATEMENTS = [
     source_file_id TEXT,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
   )`,
+  `CREATE TABLE IF NOT EXISTS group_media (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id TEXT NOT NULL,
+    message_id INTEGER,
+    file_id TEXT NOT NULL,
+    file_unique_id TEXT,
+    media_type TEXT NOT NULL,
+    mime_type TEXT,
+    file_name TEXT,
+    caption TEXT,
+    kind TEXT,
+    module TEXT,
+    description TEXT,
+    analyzed INTEGER DEFAULT 0,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_group_media_chat ON group_media(chat_id, analyzed, id)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_group_media_unique ON group_media(chat_id, file_unique_id)`,
   `CREATE TABLE IF NOT EXISTS daily_summaries (
     chat_id TEXT NOT NULL,
     summary_date TEXT NOT NULL,
@@ -946,6 +964,64 @@ function pickLargestPhoto(photos) {
   return photos[photos.length - 1];
 }
 
+async function rememberGroupMedia(msg, db) {
+  if (!['group', 'supergroup'].includes(msg.chat?.type)) return;
+  if (!msg.from || msg.from.is_bot) return;
+  const chatId = String(msg.chat.id);
+
+  const docs = [];
+  const photo = pickLargestPhoto(msg.photo);
+  if (photo) {
+    docs.push({
+      file_id: photo.file_id,
+      file_unique_id: photo.file_unique_id || photo.file_id,
+      media_type: 'photo',
+      mime_type: 'image/jpeg',
+      file_name: null,
+      caption: String(msg.caption || '').trim() || null
+    });
+  }
+  const doc = msg.document;
+  if (doc?.file_id) {
+    const mime = String(doc.mime_type || '').toLowerCase();
+    const name = String(doc.file_name || '').toLowerCase();
+    const isPdf = mime.includes('pdf') || name.endsWith('.pdf');
+    const isImage = mime.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(name);
+    if (isPdf || isImage) {
+      docs.push({
+        file_id: doc.file_id,
+        file_unique_id: doc.file_unique_id || doc.file_id,
+        media_type: isPdf ? 'document' : 'photo',
+        mime_type: doc.mime_type || (isPdf ? 'application/pdf' : null),
+        file_name: doc.file_name || null,
+        caption: String(msg.caption || '').trim() || null
+      });
+    }
+  }
+
+  for (const item of docs) {
+    try {
+      await db.execute({
+        sql: `INSERT OR IGNORE INTO group_media
+                (chat_id, message_id, file_id, file_unique_id, media_type, mime_type, file_name, caption, analyzed)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+        args: [
+          chatId,
+          Number(msg.message_id),
+          item.file_id,
+          item.file_unique_id,
+          item.media_type,
+          item.mime_type,
+          item.file_name,
+          item.caption
+        ]
+      });
+    } catch (err) {
+      console.warn(`rememberGroupMedia: ${err?.message || err}`);
+    }
+  }
+}
+
 // Mémorise la dernière photo d'un membre dans le groupe : /secgroupe peut ainsi
 // être utilisé juste après la photo, sans avoir à y répondre directement.
 async function handleGroupPhoto(msg, env, db) {
@@ -969,6 +1045,7 @@ async function handleGroupPhoto(msg, env, db) {
       photo.file_id
     ]
   });
+  await rememberGroupMedia(msg, db).catch(() => {});
 }
 
 // /secgroupe : lit une photo d'emploi du temps et crée un sujet (topic) par
@@ -1082,6 +1159,69 @@ async function handleSecgroupe(msg, env, db) {
       parse_mode: 'HTML',
       ...replyOptions
     }).catch(() => {});
+  }
+}
+
+async function handleDepanalyse(msg, env, db) {
+  const chat = msg.chat;
+  const from = msg.from || {};
+  if (!['group', 'supergroup'].includes(chat.type)) return;
+  if (from.is_bot) return;
+
+  const lang = langOf(from);
+  const senderId = String(from.id || '');
+  if (!senderId) return;
+
+  const devId = String(env.ADMIN_CHAT_ID || '');
+  const isDev = devId && senderId === devId;
+  const threadId = msg.message_thread_id ? Number(msg.message_thread_id) : null;
+  const replyOptions = threadId ? { message_thread_id: threadId } : {};
+  const send = (text) =>
+    tg(env, 'sendMessage', {
+      chat_id: chat.id,
+      text,
+      parse_mode: 'HTML',
+      ...replyOptions
+    }).catch(() => {});
+
+  if (!isDev) {
+    let isAdmin = false;
+    try {
+      const member = await tg(env, 'getChatMember', {
+        chat_id: chat.id,
+        user_id: senderId
+      });
+      isAdmin = ['creator', 'administrator'].includes(String(member?.status || ''));
+    } catch {
+      isAdmin = false;
+    }
+    if (!isAdmin) {
+      await send(t(lang, 'secgroupe_admin_only')); // même règle
+      return;
+    }
+  }
+
+  await send(
+    lang === 'ar'
+      ? '⏳ <b>بدأ التحليل...</b>\nسأحلل الصور/الملفات (PDF) واحداً تلو الآخر ثم أحفظها في قاعدة المجموعة. هذا قد يأخذ وقتاً. سأرسل رسالة عندما ينتهي التحليل.'
+      : lang === 'en'
+        ? '⏳ <b>Analysis started...</b>\nI will analyze photos/PDFs one by one and store them in the group database. This may take time. I will send a message when done.'
+        : '⏳ <b>Analyse démarrée...</b>\nJe vais analyser les photos/PDF un par un et les enregistrer dans la base du groupe. Ça peut prendre du temps (sans dépasser les limites API). Je t’enverrai un message quand l’analyse sera terminée.'
+  );
+
+  try {
+    await dispatchWorkflow(env, {
+      mode: 'depanalyse',
+      chat_id: String(chat.id),
+      lang,
+      user_name:
+        [from.first_name, from.last_name].filter(Boolean).join(' ') ||
+        from.username ||
+        ''
+    });
+  } catch (err) {
+    console.error('dispatch depanalyse:', err);
+    await send(t(lang, 'ask_error'));
   }
 }
 
@@ -1696,6 +1836,15 @@ async function handleUpdate(update, env) {
         // Photo envoyée en réponse à l'invite « Quelle est ta question ? ».
         await handleAskPromptReply(msg, env, db);
       }
+    } else if (msg.document && msg.chat?.type !== 'private') {
+      await rememberGroupMedia(msg, db).catch(() => {});
+      const captionCommand = String(msg.caption || '')
+        .trim()
+        .split(/\s+/)[0]
+        .toLowerCase();
+      if (/^\/depanalyse(@\w+)?$/.test(captionCommand)) {
+        await handleDepanalyse(msg, env, db);
+      }
     }
     return;
   }
@@ -1714,6 +1863,8 @@ async function handleUpdate(update, env) {
       await handleAskDepinfo(msg, env, db);
     } else if (/^\/secgroupe(@\w+)?$/.test(command)) {
       await handleSecgroupe(msg, env, db);
+    } else if (/^\/depanalyse(@\w+)?$/.test(command)) {
+      await handleDepanalyse(msg, env, db);
     } else {
       await handleAskPromptReply(msg, env, db);
     }
