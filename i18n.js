@@ -154,7 +154,7 @@ const DICT = {
     ask_cooldown:
       '⏳ Une question vient d\'être posée dans ce groupe.\n' +
       'Réessaie dans <b>{seconds}s</b>.',
-    ask_alive: '🤖 <b>{name}</b>, attends je vérifie dans les annonces…',
+    ask_alive: '🤖 <b>{name}</b>, je vérifie ta question dans les données enregistrées (annonces et emploi du temps)…',
     ask_almost_done: '🔎 J\'ai presque fini, encore quelques secondes…',
     ask_answer: '🤖 <b>{name}</b>, voici ce que j\'ai trouvé :\n\n{answer}',
     ask_no_answer:
@@ -384,7 +384,7 @@ const DICT = {
     ask_cooldown:
       '⏳ A question was just asked in this group.\n' +
       'Try again in <b>{seconds}s</b>.',
-    ask_alive: '🤖 <b>{name}</b>, wait a moment while I check the announcements…',
+    ask_alive: '🤖 <b>{name}</b>, I\'m checking your question against the saved data (announcements and timetable)…',
     ask_almost_done: '🔎 I\'m almost done, just a few seconds…',
     ask_answer: '🤖 <b>{name}</b>, here is what I found:\n\n{answer}',
     ask_no_answer:
@@ -611,7 +611,7 @@ const DICT = {
     ask_cooldown:
       '⏳ تم طرح سؤال للتو في هذه المجموعة.\n' +
       'أعد المحاولة بعد <b>{seconds} ثانية</b>.',
-    ask_alive: '🤖 <b>{name}</b>، انتظر قليلا سأتحقق من الإعلانات…',
+    ask_alive: '🤖 <b>{name}</b>، سأتحقق من سؤالك في البيانات المحفوظة (الإعلانات وجدول التوقيت)…',
     ask_almost_done: '🔎 أوشكت على الانتهاء، بضع ثوان فقط…',
     ask_answer: '🤖 <b>{name}</b>، هذا ما وجدته:\n\n{answer}',
     ask_no_answer:
