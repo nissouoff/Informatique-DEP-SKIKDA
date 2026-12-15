@@ -314,7 +314,7 @@ function extractGroups(text) {
   // courantes en arabe : sans elles, « حصة للفوج 2 » n'était pas reconnue comme
   // visant le groupe 2 et l'annonce partait à tort vers les autres groupes.
   const groupPattern =
-    /(?<![\u0600-\u06FF])(?:groupes?|groups?|للأفواج|بالأفواج|والأفواج|للفوجين|للفوج|بالفوجين|بالفوج|والفوجين|والفوج|كالفوجين|كالفوج|أفواج|الأفواج|الافواج|افواج|فواج|الفوجين|الفوج|فوجين|فوج)\s*([0-9\s.,،,&etو|àa\-–/;]+)/gi;
+    /(?<![\u0600-\u06FF])(?:groupes?|groups?|للأفواج|بالأفواج|والأفواج|للفوجين|للفوج|بالفوجين|بالفوج|والفوجين|والفوج|كالفوجين|كالفوج|أفواج|الأفواج|الافواج|افواج|فواج|الفوجين|الفوج|فوجين|فوج)\s*:?\s*([0-9\s.,،,&a-zà-ÿو|à\-–/;]+)/gi;
   let m;
   while ((m = groupPattern.exec(normalized))) {
     for (const n of m[1].match(/\d{1,2}/g) || []) {
@@ -335,7 +335,7 @@ function extractGroups(text) {
   // Plages : « G1 à G4 », « G1-G4 », « groupes 1 à 4 ».
   const rangePatterns = [
     /\bG\s*0?(\d{1,2})\s*(?:à|a|-|–|au)\s*(?:G\s*)?0?(\d{1,2})\b/gi,
-    /(?:groupes?|groups?)\s*0?(\d{1,2})\s*(?:à|a|-|–|au|et)\s*0?(\d{1,2})\b/gi
+    /(?:groupes?|groups?)\s*:?\s*0?(\d{1,2})\s*(?:à|a|-|–|au|et)\s*0?(\d{1,2})\b/gi
   ];
   for (const pattern of rangePatterns) {
     while ((m = pattern.exec(normalized))) {
@@ -352,7 +352,7 @@ function extractGroups(text) {
 function extractSections(text) {
   const normalized = normalizeText(text);
   const sections = new Set();
-  const pattern = /(?:section|الشعبة)\s*0?(\d{1,2})/gi;
+  const pattern = /(?:section|الشعبة)\s*:?\s*0?(\d{1,2})/gi;
   let m;
   while ((m = pattern.exec(normalized))) sections.add(Number(m[1]));
   return sections;
@@ -535,7 +535,7 @@ async function scrapeByYear(annee, timeout = 45000) {
 function splitAnnouncementSegments(text) {
   const normalized = String(text || '').replace(/\r\n?/g, '\n');
   const groupStart =
-    /(?<![\u0600-\u06FF])(?:groupes?|groups?|للأفواج|بالأفواج|والأفواج|للفوجين|للفوج|بالفوجين|بالفوج|والفوجين|والفوج|كالفوجين|كالفوج|أفواج|الأفواج|الافواج|افواج|فواج|الفوجين|الفوج|فوجين|فوج|\bG)\s*0?\d{1,2}\b/gi;
+    /(?<![\u0600-\u06FF])(?:groupes?|groups?|للأفواج|بالأفواج|والأفواج|للفوجين|للفوج|بالفوجين|بالفوج|والفوجين|والفوج|كالفوجين|كالفوج|أفواج|الأفواج|الافواج|افواج|فواج|الفوجين|الفوج|فوجين|فوج|\bG)\s*:?\s*0?\d{1,2}\b/gi;
   let prepared = '';
   let last = 0;
   let m;
