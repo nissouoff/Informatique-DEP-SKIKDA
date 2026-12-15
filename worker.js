@@ -632,28 +632,14 @@ async function handleCallback(cb, env, db) {
       vacation: lang === 'ar' ? 'عطلة' : lang === 'en' ? 'Vacation' : 'Vacances',
       exam: lang === 'ar' ? 'امتحانات' : lang === 'en' ? 'Exams' : 'Examens'
     }[mood];
-    const desc = {
-      normal:
-        lang === 'ar' ? 'سيعمل البوت كالمعتاد (مسح كل ساعة + ملخص 20:00 + تذكيرات).' :
-        lang === 'en' ? 'Bot will work as usual (hourly scan + 20:00 summary + reminders).' :
-        'Le bot fonctionne comme avant (scan chaque heure + résumé 20:00 + rappels).',
-      vacation:
-        lang === 'ar' ? 'لا ملخص برنامج. مسح كل 48 ساعة. لا تذكيرات إلا للإعلانات العاجلة.' :
-        lang === 'en' ? 'No timetable summary. Scan every 48h. No reminders except urgent announcements.' :
-        'Pas de résumé d’emploi du temps. Scan toutes les 48h. Pas de rappels sauf annonces urgentes/importantes.',
-      exam:
-        lang === 'ar' ? 'ملخص 20:00 يعتمد فقط على جدول الامتحانات + الإعلانات. إعلانات الموقع تبقى عادية.' :
-        lang === 'en' ? '20:00 summary uses exam timetable only + announcements. Site announcements remain normal.' :
-        'Résumé 20:00 basé uniquement sur l’emploi du temps des examens + annonces. Les annonces du site restent normales.'
-    }[mood];
 
     await tg(env, 'editMessageText', {
       chat_id: cb.message.chat.id,
       message_id: cb.message.message_id,
       text:
-        (lang === 'ar' ? `✅ تم تفعيل الوضع: <b>${label}</b>\n\n${desc}` :
-         lang === 'en' ? `✅ Mode enabled: <b>${label}</b>\n\n${desc}` :
-         `✅ Mode activé : <b>${label}</b>\n\n${desc}`),
+        (lang === 'ar' ? `✅ تم تفعيل وضع: <b>${label}</b>` :
+         lang === 'en' ? `✅ Mode enabled: <b>${label}</b>` :
+         `✅ Mode activé : <b>${label}</b>`),
       parse_mode: 'HTML',
       reply_markup: { inline_keyboard: [] }
     }).catch(() => {});
