@@ -1,9 +1,5 @@
 import { createClient } from '@libsql/client/web';
 import { t, langOf, LANGUAGES } from './i18n.js';
-import {
-  normalizeAskText,
-  buildAskSignature
-} from './ask-shared.js';
 
 const PROMOTIONS = [
   'licence1',
@@ -105,27 +101,17 @@ const SCHEMA_STATEMENTS = [
     reminded INTEGER DEFAULT 0,
     PRIMARY KEY (announcement_id, chat_id)
   )`,
-  `CREATE TABLE IF NOT EXISTS ask_locks (
+  `CREATE TABLE IF NOT EXISTS timetable_prompts (
     chat_id TEXT PRIMARY KEY,
-    asked_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-  )`,
-  `CREATE TABLE IF NOT EXISTS ask_cache (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    chat_id TEXT NOT NULL,
-    question_norm TEXT NOT NULL,
-    signature TEXT NOT NULL,
-    answer TEXT NOT NULL,
-    context_key TEXT NOT NULL,
+    message_id INTEGER NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'normal',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   )`,
-  `CREATE INDEX IF NOT EXISTS idx_ask_cache_chat_sig ON ask_cache(chat_id, signature)`,
-  `CREATE INDEX IF NOT EXISTS idx_ask_cache_chat_q ON ask_cache(chat_id, question_norm)`,
-  `CREATE TABLE IF NOT EXISTS ask_prompts (
-    chat_id TEXT NOT NULL,
-    user_id TEXT NOT NULL,
+  `CREATE TABLE IF NOT EXISTS topic_setup_prompts (
+    chat_id TEXT PRIMARY KEY,
     message_id INTEGER NOT NULL,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (chat_id, user_id, message_id)
+    owner_user_id TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   )`,
   `CREATE TABLE IF NOT EXISTS pending_photos (
     chat_id TEXT NOT NULL,
@@ -181,7 +167,6 @@ const SCHEMA_STATEMENTS = [
   )`
 ];
 
-const ASK_COOLDOWN_SECONDS = 60;
 const ASK_MAX_LENGTH = 500;
 // Développeur du bot : il peut exécuter les commandes de groupe même s'il n'est
 // pas administrateur, à condition que le bot soit administrateur du groupe. Il
@@ -242,6 +227,7 @@ async function getDb(env) {
     await ensureColumn('targets', 'mood', "TEXT DEFAULT 'normal'");
     await ensureColumn('targets', 'last_scheduled_scan_at', 'TEXT');
     await ensureColumn('targets', 'mood_pending', 'TEXT');
+    await ensureColumn('targets', 'topics_opt_out', 'INTEGER DEFAULT 0');
     await ensureColumn('announcements', 'is_important', 'INTEGER DEFAULT 0');
     await ensureColumn('announcements', 'event_at', 'TEXT');
     await ensureColumn('announcements', 'download_url', 'TEXT');
@@ -612,17 +598,25 @@ async function handleCallback(cb, env, db) {
           sql: `UPDATE targets SET mood = 'exam', mood_pending = 'exam_timetable' WHERE chat_id = ?`,
           args: [chatId]
         });
-        await tg(env, 'editMessageText', {
+        const promptMsg =
+          lang === 'ar'
+            ? '📝 <b>وضع الامتحانات مفعل.</b>\n\nرد <b>على هذه الرسالة</b> بصورة <b>جدول الامتحانات</b>. سأحفظه وأستعمله لملخص 20:00.\n\n⚠️ بدون جدول الامتحانات، لن أستطيع إرسال ملخص الامتحانات.'
+            : lang === 'en'
+              ? '📝 <b>Exam mode enabled.</b>\n\n<b>Reply to this message</b> with the <b>exam timetable photo</b>. I will save it and use it for the 20:00 summary.\n\n⚠️ Without the exam timetable, I cannot send the exam summary.'
+              : '📝 <b>Mode examens activé.</b>\n\n<b>Réponds à ce message</b> avec la <b>photo de l’emploi du temps des examens</b>. Je l’enregistrerai et je l’utiliserai pour le résumé de 20:00.\n\n⚠️ Sans emploi du temps des examens, je ne pourrai pas envoyer le résumé des examens.';
+        const edited = await tg(env, 'editMessageText', {
           chat_id: cb.message.chat.id,
           message_id: cb.message.message_id,
-          text:
-            lang === 'ar'
-              ? '📝 <b>وضع الامتحانات مفعل.</b>\n\nأرسل الآن <b>صورة جدول الامتحانات</b> في المجموعة (كصورة عادية). سأحفظه وأستعمله لملخص 20:00.'
-              : lang === 'en'
-                ? '📝 <b>Exam mode enabled.</b>\n\nNow send the <b>exam timetable photo</b> in the group (as a normal photo). I will save it and use it for the 20:00 summary.'
-                : '📝 <b>Mode examens activé.</b>\n\nEnvoie maintenant la <b>photo de l’emploi du temps des examens</b> dans le groupe (photo normale). Je l’enregistrerai et je l’utiliserai pour le résumé de 20:00.',
+          text: promptMsg,
           parse_mode: 'HTML',
           reply_markup: { inline_keyboard: [] }
+        }).catch(() => null);
+        const promptMsgId = Number(edited?.message_id || cb.message.message_id);
+        await db.execute({
+          sql: `INSERT INTO timetable_prompts (chat_id, message_id, kind, created_at)
+                VALUES (?, ?, 'exam', CURRENT_TIMESTAMP)
+                ON CONFLICT(chat_id) DO UPDATE SET message_id = excluded.message_id, kind='exam', created_at=CURRENT_TIMESTAMP`,
+          args: [chatId, promptMsgId]
         }).catch(() => {});
         return;
       }
@@ -790,13 +784,26 @@ async function handleMyChatMember(event, env, db) {
     }
 
     const lang = langOf(event.from);
-    await tg(env, 'sendMessage', {
-      chat_id: chat.id,
-      text: approved
-        ? t(lang, 'bot_activated', { year: annee, groupe })
-        : t(lang, 'bot_added_pending'),
-      parse_mode: 'HTML'
-    }).catch(() => {});
+    if (approved) {
+      await tg(env, 'sendMessage', {
+        chat_id: chat.id,
+        text: t(lang, 'bot_activated', { year: annee, groupe }),
+        parse_mode: 'HTML'
+      }).catch(() => {});
+      // Le bot commence immédiatement (annonces), même sans emploi du temps.
+      dispatchWorkflow(env, { mode: 'scrape', chat_id: String(chat.id) }).catch((err) => {
+        console.warn('dispatch scrape on admin:', err?.message || err);
+      });
+      await maybeAskForTimetable(env, db, chat, lang).catch((err) => {
+        console.warn('maybeAskForTimetable:', err?.message || err);
+      });
+    } else {
+      await tg(env, 'sendMessage', {
+        chat_id: chat.id,
+        text: t(lang, 'bot_added_pending'),
+        parse_mode: 'HTML'
+      }).catch(() => {});
+    }
   } else if (status === 'left' || status === 'kicked') {
     await db.execute({
       sql: 'UPDATE targets SET active = 0, bot_admin = 0 WHERE chat_id = ?',
@@ -910,7 +917,8 @@ async function handleDepinfo(msg, env, db) {
     parse_mode: 'HTML'
   });
 
-  await dispatchWorkflow(env, { mode: 'scrape', chat_id: String(chat.id) });
+  await dispatchWorkflow(env, { mode: 'scrape', chat_id: String(chat.id) }).catch(() => {});
+  await maybeAskForTimetable(env, db, chat, lang).catch(() => {});
 }
 
 async function handleStopDepinfo(msg, env, db) {
@@ -1135,6 +1143,10 @@ async function maybeHandleExamTimetablePhoto(msg, env, db, photo) {
   const threadId = msg.message_thread_id ? Number(msg.message_thread_id) : null;
   const replyOptions = threadId ? { message_thread_id: threadId } : {};
 
+  // If a timetable prompt exists, let handleTimetablePhotoReply handle reply-to-prompt flow.
+  const prompt = await getTimetablePrompt(db, String(chat.id)).catch(() => null);
+  if (prompt) return false;
+
   const row = (
     await db.execute({
       sql: `SELECT chat_id, mood, mood_pending FROM targets WHERE chat_id = ?`,
@@ -1185,6 +1197,195 @@ async function maybeHandleExamTimetablePhoto(msg, env, db, photo) {
   return true;
 }
 
+async function getTimetablePrompt(db, chatId) {
+  try {
+    const row = (await db.execute({
+      sql: `SELECT chat_id, message_id, kind FROM timetable_prompts WHERE chat_id = ?`,
+      args: [String(chatId)]
+    })).rows[0];
+    return row || null;
+  } catch {
+    return null;
+  }
+}
+
+async function clearTimetablePrompt(db, chatId) {
+  await db.execute({ sql: `DELETE FROM timetable_prompts WHERE chat_id = ?`, args: [String(chatId)] }).catch(() => {});
+}
+
+async function maybeAskForTimetable(env, db, chat, lang = 'fr') {
+  const chatId = String(chat.id);
+  const row = (await db.execute({
+    sql: `SELECT mood FROM targets WHERE chat_id = ?`,
+    args: [chatId]
+  }).catch(() => ({ rows: [] }))).rows?.[0];
+  const mood = String(row?.mood || 'normal');
+  const kind = mood === 'exam' ? 'exam' : 'normal';
+  const table = kind === 'exam' ? 'group_exam_timetables' : 'group_timetables';
+  const has = (await db.execute({
+    sql: `SELECT 1 FROM ${table} WHERE chat_id = ? LIMIT 1`,
+    args: [chatId]
+  }).catch(() => ({ rows: [] }))).rows?.length > 0;
+  if (has) return false;
+  await sendTimetableRequest(env, db, chat, { kind, lang, reason: 'missing' });
+  return true;
+}
+
+async function sendTimetableRequest(env, db, chat, { kind = 'normal', lang = 'fr', reason = 'missing' } = {}) {
+  const chatId = String(chat.id);
+  const existing = await getTimetablePrompt(db, chatId);
+  // Avoid spamming: keep existing prompt if recent
+  if (existing && String(existing.kind) === String(kind)) {
+    // but still return its message id
+    return { message_id: existing.message_id, reused: true };
+  }
+
+  const isExam = kind === 'exam';
+  const text = isExam
+    ? (lang === 'ar'
+        ? '📝 <b>وضع الامتحانات مفعل.</b>\n\nأرسل الآن <b>صورة جدول الامتحانات</b> بالرد على هذه الرسالة.\nسأحفظه وأستعمله لملخص 20:00.\n\n⚠️ بدون جدول الامتحانات، لن أستطيع إرسال ملخص الامتحانات.'
+        : lang === 'en'
+          ? '📝 <b>Exam mode enabled.</b>\n\nReply to this message with the <b>exam timetable photo</b>.\nI will save it and use it for the 20:00 summary.\n\n⚠️ Without the exam timetable, I cannot send the exam summary.'
+          : '📝 <b>Mode examens activé.</b>\n\nRéponds à ce message avec la <b>photo de l\'emploi du temps des examens</b>.\nJe l\'enregistrerai et je l\'utiliserai pour le résumé de 20:00.\n\n⚠️ Sans emploi du temps des examens, je ne pourrai pas envoyer le résumé des examens.')
+    : (lang === 'ar'
+        ? '📸 <b>أرسل صورة برنامج الدروس (الemploi du temps).</b>\n\nرد على هذه الرسالة بصورة البرنامج وسأحللها تلقائياً.\n\n✅ سأبدأ العمل الآن وسأجلب إعلانات السنة/الفوج لهذا المجموعة حتى بدون البرنامج.\n⚠️ لكن بدون البرنامج لن أستطيع إرسال ملخص الدروس/التذكيرات المرتبطة بالجدول. عندما ترسل الصورة (بالرد على هذه الرسالة) سأستعملها مباشرة.'
+        : lang === 'en'
+          ? '📸 <b>Send the timetable photo.</b>\n\nReply to this message with the timetable photo and I will analyze it automatically.\n\n✅ I will start working now and fetch announcements for this group\'s year/section/group even without the timetable.\n⚠️ Without the timetable, I cannot send timetable summaries/reminders. When you send the photo (reply to this message), I will use it immediately.'
+          : '📸 <b>Envoie la photo de l\'emploi du temps.</b>\n\nRéponds à ce message avec la photo de l\'emploi du temps et je l\'analyserai automatiquement.\n\n✅ Je commence à travailler maintenant et je récupérerai les annonces de l\'année/section/groupe configurés même sans emploi du temps.\n⚠️ Sans emploi du temps, je ne pourrai pas envoyer les résumés/rappels liés au programme. Quand tu envoies la photo (en réponse à ce message), je l\'utiliserai directement.');
+
+  const sent = await tg(env, 'sendMessage', {
+    chat_id: chat.id,
+    text,
+    parse_mode: 'HTML'
+  }).catch(() => null);
+
+  if (sent?.message_id) {
+    await db.execute({
+      sql: `INSERT INTO timetable_prompts (chat_id, message_id, kind, created_at)
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(chat_id) DO UPDATE SET
+              message_id = excluded.message_id,
+              kind = excluded.kind,
+              created_at = CURRENT_TIMESTAMP`,
+      args: [chatId, Number(sent.message_id), String(kind)]
+    }).catch(() => {});
+    return { message_id: sent.message_id, reused: false };
+  }
+  return null;
+}
+
+async function handleTimetablePhotoReply(msg, env, db) {
+  const chat = msg.chat || {};
+  if (!['group', 'supergroup'].includes(chat.type)) return false;
+  const from = msg.from || {};
+  if (!from.id || from.is_bot) return false;
+  const photo = pickLargestPhoto(msg.photo);
+  if (!photo) return false;
+
+  const prompt = await getTimetablePrompt(db, String(chat.id));
+  if (!prompt) return false;
+
+  const reply = msg.reply_to_message;
+  const isReplyToPrompt = reply && Number(reply.message_id) === Number(prompt.message_id);
+  // Also accept if admin replied to the bot's prompt message (message_id match) even if reply.from not bot in some cases
+  if (!isReplyToPrompt) return false;
+
+  const senderId = String(from.id);
+  const lang = langOf(from);
+  const threadId = msg.message_thread_id ? Number(msg.message_thread_id) : null;
+  const replyOptions = threadId ? { message_thread_id: threadId } : {};
+
+  if (!(await canManageGroup(env, chat.id, senderId))) {
+    await tg(env, 'sendMessage', {
+      chat_id: chat.id,
+      text: t(lang, 'not_admin'),
+      parse_mode: 'HTML',
+      ...replyOptions
+    }).catch(() => {});
+    return true;
+  }
+
+  const kind = String(prompt.kind || 'normal') === 'exam' ? 'exam' : 'normal';
+  await clearTimetablePrompt(db, String(chat.id));
+  await db.execute({ sql: `UPDATE targets SET mood_pending = NULL WHERE chat_id = ?`, args: [String(chat.id)] }).catch(() => {});
+
+  await tg(env, 'sendMessage', {
+    chat_id: chat.id,
+    text: kind === 'exam'
+      ? (lang === 'ar' ? '⏳ جاري قراءة جدول الامتحانات...' : lang === 'en' ? '⏳ Reading exam timetable...' : '⏳ Lecture de l’emploi du temps des examens...')
+      : t(lang, 'secgroupe_working'),
+    parse_mode: 'HTML',
+    ...replyOptions
+  }).catch(() => {});
+
+  try {
+    await dispatchWorkflow(env, {
+      mode: 'secgroupe',
+      chat_id: String(chat.id),
+      photo_file_id: String(photo.file_id),
+      photo_message_id: String(msg.message_id || ''),
+      thread_id: threadId ? String(threadId) : '',
+      topics: kind === 'exam' ? '0' : '1',
+      timetable_kind: kind,
+      lang,
+      user_name: [from.first_name, from.last_name].filter(Boolean).join(' ') || from.username || ''
+    });
+  } catch (err) {
+    console.error('dispatch timetable prompt:', err);
+    await tg(env, 'sendMessage', {
+      chat_id: chat.id,
+      text: t(lang, 'secgroupe_error'),
+      parse_mode: 'HTML',
+      ...replyOptions
+    }).catch(() => {});
+  }
+  return true;
+}
+
+async function handleTopicSetupReply(msg, env, db) {
+  const chat = msg.chat || {};
+  if (!['group', 'supergroup'].includes(chat.type)) return false;
+  const from = msg.from || {};
+  if (!from.id || from.is_bot) return false;
+  const text = String(msg.text || '').trim();
+  if (!/^non$/i.test(text)) return false;
+  const reply = msg.reply_to_message;
+  if (!reply) return false;
+
+  const row = (await db.execute({
+    sql: `SELECT chat_id, message_id, owner_user_id FROM topic_setup_prompts WHERE chat_id = ?`,
+    args: [String(chat.id)]
+  }).catch(() => ({ rows: [] }))).rows?.[0];
+  if (!row) return false;
+  if (Number(reply.message_id) !== Number(row.message_id)) return false;
+
+  const senderId = String(from.id);
+  // Only group creator/owner (the one tagged) or dev can say NON
+  const isDev = String(env.ADMIN_CHAT_ID || '') && senderId === String(env.ADMIN_CHAT_ID);
+  const isOwner = row.owner_user_id && senderId === String(row.owner_user_id);
+  if (!isDev && !isOwner) return false;
+
+  await db.execute({
+    sql: `UPDATE targets SET topics_opt_out = 1 WHERE chat_id = ?`,
+    args: [String(chat.id)]
+  }).catch(() => {});
+  await db.execute({ sql: `DELETE FROM topic_setup_prompts WHERE chat_id = ?`, args: [String(chat.id)] }).catch(() => {});
+
+  const lang = langOf(from);
+  await tg(env, 'sendMessage', {
+    chat_id: chat.id,
+    text: lang === 'ar'
+      ? '✅ تمام. لن أنشئ المواضيع (Topics). يمكنك تفعيلها لاحقاً من إعدادات المجموعة ثم إرسال صورة البرنامج مرة أخرى عند الطلب.'
+      : lang === 'en'
+        ? '✅ OK. I will not create topics. You can enable them later in group settings and send the timetable photo again when asked.'
+        : '✅ D\'accord. Je ne créerai pas les sujets. Tu pourras les activer plus tard dans les paramètres du groupe puis renvoyer la photo de l\'emploi du temps quand le bot le demandera.',
+    parse_mode: 'HTML',
+    reply_to_message_id: msg.message_id,
+    allow_sending_without_reply: true
+  }).catch(() => {});
+  return true;
+}
+
 async function handleGroupPhoto(msg, env, db) {
   const chat = msg.chat || {};
   if (!['group', 'supergroup'].includes(chat.type)) return;
@@ -1219,119 +1420,6 @@ async function handleGroupPhoto(msg, env, db) {
 // module dans le forum. Réservé aux administrateurs du groupe (et au
 // développeur, même s'il n'est pas admin), utilisable dans n'importe quel
 // groupe où le bot est présent.
-async function handleSecgroupe(msg, env, db) {
-  const chat = msg.chat;
-  const from = msg.from || {};
-  if (!['group', 'supergroup'].includes(chat.type)) return;
-  if (from.is_bot) return;
-
-  const lang = langOf(from);
-  const threadId = msg.message_thread_id
-    ? Number(msg.message_thread_id)
-    : null;
-  const replyOptions = threadId ? { message_thread_id: threadId } : {};
-
-  const senderId = String(from.id || '');
-  const send = (text) =>
-    tg(env, 'sendMessage', {
-      chat_id: chat.id,
-      text,
-      parse_mode: 'HTML',
-      ...replyOptions
-    }).catch(() => {});
-
-  // Commande sensible : réservée aux administrateurs du groupe (et au
-  // développeur, même sans être admin, tant que le bot est admin).
-  if (!(await canManageGroup(env, chat.id, senderId))) {
-    await send(t(lang, 'not_admin'));
-    return;
-  }
-
-  // Les sujets sont optionnels : l'emploi du temps est enregistré dans tous les
-  // cas (il sert à /askdepinfo et au résumé du soir). Si le forum ou les droits
-  // manquent, on prévient le développeur et on saute seulement la création des
-  // sujets, car Telegram interdit à un bot d'activer l'option « Sujets ».
-  const chatInfo = await tg(env, 'getChat', { chat_id: chat.id }).catch(() => null);
-  const isForum = Boolean(chatInfo?.is_forum ?? chat.is_forum);
-  const rights = await getBotRights(env, chat.id);
-  const canCreateTopics = isForum && Boolean(rights?.isAdmin) && Boolean(rights?.canManageTopics);
-
-  if (!canCreateTopics) {
-    await send(t(lang, 'secgroupe_topics_skipped'));
-  }
-
-  // Priorité à la photo à laquelle la commande répond, puis à la photo
-  // envoyée avec la commande en légende.
-  let photo = pickLargestPhoto(msg.reply_to_message?.photo);
-  let photoMessageId = photo ? msg.reply_to_message.message_id : null;
-
-  if (!photo) {
-    photo = pickLargestPhoto(msg.photo);
-    photoMessageId = photo ? msg.message_id : null;
-  }
-
-  if (!photo) {
-    const stored = await db.execute({
-      sql: `SELECT message_id, file_id FROM pending_photos
-            WHERE chat_id = ? AND user_id = ?
-              AND created_at > datetime('now', '-30 minutes')`,
-      args: [String(chat.id), senderId]
-    });
-    if (stored.rows[0]) {
-      photo = { file_id: stored.rows[0].file_id };
-      photoMessageId = stored.rows[0].message_id;
-    }
-  }
-
-  if (!photo) {
-    await tg(env, 'sendMessage', {
-      chat_id: chat.id,
-      text: t(lang, 'secgroupe_need_photo'),
-      parse_mode: 'HTML',
-      ...replyOptions
-    }).catch(() => {});
-    return;
-  }
-
-  await tg(env, 'sendMessage', {
-    chat_id: chat.id,
-    text: t(lang, 'secgroupe_working'),
-    parse_mode: 'HTML',
-    ...replyOptions
-  }).catch(() => {});
-
-  try {
-    await db.execute({
-      sql: 'DELETE FROM pending_photos WHERE chat_id = ? AND user_id = ?',
-      args: [String(chat.id), senderId]
-    });
-    const targetRow = (await db.execute({ sql: 'SELECT mood FROM targets WHERE chat_id = ?', args: [String(chat.id)] })).rows[0];
-    const timetableKind = String(targetRow?.mood || 'normal') === 'exam' ? 'exam' : 'normal';
-    await dispatchWorkflow(env, {
-      mode: 'secgroupe',
-      chat_id: String(chat.id),
-      photo_file_id: String(photo.file_id),
-      photo_message_id: String(photoMessageId || ''),
-      thread_id: threadId ? String(threadId) : '',
-      topics: (timetableKind === 'exam' ? false : canCreateTopics) ? '1' : '0',
-      timetable_kind: timetableKind,
-      lang,
-      user_name:
-        [from.first_name, from.last_name].filter(Boolean).join(' ') ||
-        from.username ||
-        ''
-    });
-  } catch (err) {
-    console.error('dispatch secgroupe:', err);
-    await tg(env, 'sendMessage', {
-      chat_id: chat.id,
-      text: t(lang, 'secgroupe_error'),
-      parse_mode: 'HTML',
-      ...replyOptions
-    }).catch(() => {});
-  }
-}
-
 async function handleMood(msg, env, db) {
   const chat = msg.chat;
   const from = msg.from || {};
@@ -1438,13 +1526,12 @@ async function handleResetDepinfo(msg, env, db) {
     { sql: 'DELETE FROM group_timetables WHERE chat_id = ?', args: [chatId] },
     { sql: 'DELETE FROM group_exam_timetables WHERE chat_id = ?', args: [chatId] },
     { sql: 'DELETE FROM group_media WHERE chat_id = ?', args: [chatId] },
-    { sql: 'DELETE FROM ask_cache WHERE chat_id = ?', args: [chatId] },
-    { sql: 'DELETE FROM ask_locks WHERE chat_id = ?', args: [chatId] },
-    { sql: 'DELETE FROM ask_prompts WHERE chat_id = ?', args: [chatId] },
     { sql: 'DELETE FROM pending_photos WHERE chat_id = ?', args: [chatId] },
     { sql: 'DELETE FROM daily_summaries WHERE chat_id = ?', args: [chatId] },
     { sql: 'DELETE FROM deliveries WHERE chat_id = ?', args: [chatId] },
-    { sql: `UPDATE targets SET mood = 'normal', mood_pending = NULL, last_scheduled_scan_at = NULL WHERE chat_id = ?`, args: [chatId] }
+    { sql: 'DELETE FROM timetable_prompts WHERE chat_id = ?', args: [chatId] },
+    { sql: 'DELETE FROM topic_setup_prompts WHERE chat_id = ?', args: [chatId] },
+    { sql: `UPDATE targets SET mood = 'normal', mood_pending = NULL, last_scheduled_scan_at = NULL, topics_opt_out = 0 WHERE chat_id = ?`, args: [chatId] }
   ];
   for (const stmt of statements) {
     try { await db.execute(stmt); } catch (err) { console.warn('reset sql:', stmt.sql, err?.message || err); }
@@ -1458,6 +1545,8 @@ async function handleResetDepinfo(msg, env, db) {
         : `♻️ <b>Bot réinitialisé pour ce groupe.</b>\n\n• Données du groupe supprimées (emploi du temps, emploi du temps examens, médias, cache, rappels/historique)\n• Sujets créés par le bot supprimés : <b>${deletedTopics}</b>\n• Mode : <b>Normal</b>\n\nTu peux tout reconfigurer pour le nouveau semestre.`;
 
   await send(msgText);
+  // Redemander l'emploi du temps pour le nouveau semestre.
+  await maybeAskForTimetable(env, db, chat, lang).catch(() => {});
 }
 
 async function handleDepanalyse(msg, env, db) {
@@ -1494,7 +1583,7 @@ async function handleDepanalyse(msg, env, db) {
       isAdmin = false;
     }
     if (!isAdmin) {
-      await send(t(lang, 'secgroupe_admin_only')); // même règle
+      await send(t(lang, 'not_admin'));
       return;
     }
   }
@@ -1521,338 +1610,6 @@ async function handleDepanalyse(msg, env, db) {
     console.error('dispatch depanalyse:', err);
     await send(t(lang, 'ask_error'));
   }
-}
-
-function askQuestionFromText(text) {
-  return String(text || '')
-    .trim()
-    .replace(/^\/askdepinfo(@\w+)?\s*/i, '')
-    .trim();
-}
-
-async function getAskContextKey(db, chatId, target) {
-  let timetableUpdated = 'none';
-  try {
-    const mood = String(target?.mood || 'normal');
-    const table = mood === 'exam' ? 'group_exam_timetables' : 'group_timetables';
-    const tt = await db.execute({
-      sql: `SELECT updated_at FROM ${table} WHERE chat_id = ?`,
-      args: [String(chatId)]
-    });
-    timetableUpdated = String(tt.rows[0]?.updated_at || 'none');
-  } catch {}
-  let latestAnnouncementId = 0;
-  try {
-    const ann = await db.execute({
-      sql: `SELECT a.id
-            FROM announcements a
-            LEFT JOIN announcement_variants v
-              ON v.hash = a.hash AND v.section = ? AND v.groupe = ?
-            WHERE a.annee = ?
-              AND (v.is_relevant = 1 OR (v.hash IS NULL AND a.is_relevant = 1))
-            ORDER BY a.id DESC LIMIT 1`,
-      args: [
-        String(target.section || '1'),
-        String(target.groupe || '4'),
-        String(target.annee)
-      ]
-    });
-    latestAnnouncementId = Number(ann.rows[0]?.id || 0);
-  } catch {}
-  return `${String(target?.mood || 'normal')}|${timetableUpdated}|${latestAnnouncementId}`;
-}
-
-async function getAskModuleNames(db, chatId, mood = 'normal') {
-  try {
-    const table = mood === 'exam' ? 'group_exam_timetables' : 'group_timetables';
-    const rows = await db.execute({
-      sql: `SELECT timetable_json FROM ${table} WHERE chat_id = ?`,
-      args: [String(chatId)]
-    });
-    const raw = rows.rows[0]?.timetable_json;
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    const slots = Array.isArray(parsed?.slots) ? parsed.slots : [];
-    return [...new Set(slots.map((s) => String(s?.module || '').trim()).filter(Boolean))];
-  } catch {
-    return [];
-  }
-}
-
-function escapeAskHtml(value) {
-  return String(value || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
-
-async function findCachedAskAnswer(db, { chatId, question, target }) {
-  const questionNorm = normalizeAskText(question);
-  if (!questionNorm) return null;
-
-  const contextKey = await getAskContextKey(db, chatId, target);
-
-  // 1) Même question normalisée (hit exact)
-  try {
-    const exact = await db.execute({
-      sql: `SELECT answer, signature FROM ask_cache
-            WHERE chat_id = ? AND context_key = ? AND question_norm = ?
-            ORDER BY id DESC LIMIT 1`,
-      args: [String(chatId), contextKey, questionNorm]
-    });
-    if (exact.rows[0]?.answer) {
-      return { answer: String(exact.rows[0].answer), hit: 'exact', contextKey, questionNorm };
-    }
-  } catch {}
-
-  // 2) Même thème/raison (signature)
-  try {
-    const moduleNames = await getAskModuleNames(db, chatId, String(target?.mood || 'normal'));
-    const signature = buildAskSignature(question, moduleNames);
-    // ne pas réutiliser un cache trop générique
-    const generic = signature.startsWith('intent=general|day=none|mods=none');
-    if (!generic) {
-      const bySig = await db.execute({
-        sql: `SELECT answer FROM ask_cache
-              WHERE chat_id = ? AND context_key = ? AND signature = ?
-              ORDER BY id DESC LIMIT 1`,
-        args: [String(chatId), contextKey, signature]
-      });
-      if (bySig.rows[0]?.answer) {
-        return { answer: String(bySig.rows[0].answer), hit: 'signature', contextKey, questionNorm, signature };
-      }
-    }
-    return { hit: null, contextKey, questionNorm, signature };
-  } catch {
-    return { hit: null, contextKey, questionNorm, signature: null };
-  }
-}
-
-// /askdepinfo : ouvert à tous les membres du groupe. La question est traitée
-// immédiatement par le Worker (message « vivant » + verrou de 60 s), puis le
-// vrai travail (emploi du temps + annonces en cache + IA) est fait par le
-// workflow GitHub en mode `ask`. Une photo peut accompagner la question.
-async function handleAskDepinfo(msg, env, db) {
-  const chat = msg.chat;
-  const from = msg.from || {};
-  if (!['group', 'supergroup'].includes(chat.type)) return;
-  if (from.is_bot) return;
-
-  const senderId = String(from.id || '');
-  if (!senderId) return;
-
-  const lang = langOf(from);
-  const question = askQuestionFromText(msg.text || msg.caption);
-  const photo = pickLargestPhoto(msg.photo);
-  const photoFileId = photo ? String(photo.file_id) : '';
-  const photoMessageId = photo ? String(msg.message_id) : '';
-  const displayName =
-    [from.first_name, from.last_name].filter(Boolean).join(' ') ||
-    from.username ||
-    'membre';
-
-  const found = await db.execute({
-    sql: `SELECT tg.*, u.status AS owner_status
-          FROM targets tg
-          LEFT JOIN users u ON u.user_id = tg.owner_user_id
-          WHERE tg.chat_id = ?`,
-    args: [String(chat.id)]
-  });
-  const target = found.rows[0];
-  if (
-    !target ||
-    Number(target.active) !== 1 ||
-    Number(target.bot_admin) !== 1 ||
-    String(target.owner_status || '') !== 'approved'
-  ) {
-    await tg(env, 'sendMessage', {
-      chat_id: chat.id,
-      text: t(lang, 'ask_not_running'),
-      parse_mode: 'HTML'
-    }).catch(() => {});
-    return;
-  }
-
-  if (!question && !photoFileId) {
-    // Telegram envoie la commande dès qu'on la tape dans la liste : on invite
-    // l'utilisateur à répondre à ce message, ce qui évite de retaper la
-    // commande (le bot ne peut pas pré-remplir la zone de saisie).
-    const prompt = await tg(env, 'sendMessage', {
-      chat_id: chat.id,
-      text: t(lang, 'ask_prompt'),
-      parse_mode: 'HTML',
-      reply_to_message_id: msg.message_id,
-      allow_sending_without_reply: true
-    }).catch((err) => {
-      console.log(
-        `Invite de question impossible dans ${chat.id} : ${err.message}`
-      );
-      return null;
-    });
-    if (prompt?.message_id) {
-      await db
-        .execute({
-          sql: `INSERT OR REPLACE INTO ask_prompts
-                  (chat_id, user_id, message_id, created_at)
-                VALUES (?, ?, ?, CURRENT_TIMESTAMP)`,
-          args: [String(chat.id), senderId, Number(prompt.message_id)]
-        })
-        .catch((err) =>
-          console.log(`Enregistrement de l'invite impossible : ${err.message}`)
-        );
-      await db
-        .execute({
-          sql: `DELETE FROM ask_prompts
-                WHERE created_at <= datetime('now', '-15 minutes')`
-        })
-        .catch(() => {});
-    }
-    return;
-  }
-
-  if (question.length > ASK_MAX_LENGTH) {
-    await tg(env, 'sendMessage', {
-      chat_id: chat.id,
-      text: t(lang, 'ask_too_long', { max: ASK_MAX_LENGTH }),
-      parse_mode: 'HTML'
-    }).catch(() => {});
-    return;
-  }
-
-  // Cache: si la même question (ou même thème) a déjà une réponse valide
-  // pour ce groupe et le même contexte (emploi du temps/annonces), répondre
-  // directement sans relancer le workflow.
-  if (question && !photoFileId) {
-    try {
-      const cached = await findCachedAskAnswer(db, {
-        chatId: String(chat.id),
-        question,
-        target
-      });
-      if (cached?.hit && cached?.answer) {
-        await tg(env, 'sendMessage', {
-          chat_id: chat.id,
-          text:
-            t(lang, 'ask_answer', {
-              name: escapeAskHtml(displayName),
-              answer: String(cached.answer)
-            }) +
-            `\n\n<i>${lang === 'ar' ? '⚡ إجابة من الذاكرة (نفس السؤال/نفس الموضوع).' : lang === 'en' ? '⚡ Cached answer (same question/topic).' : '⚡ Réponse en cache (même question/sujet).'}</i>`,
-          parse_mode: 'HTML',
-          reply_to_message_id: msg.message_id,
-          allow_sending_without_reply: true,
-          disable_web_page_preview: true
-        });
-        console.log(`ASK cache hit (${cached.hit}) pour ${chat.id}: ${question}`);
-        return;
-      }
-    } catch (err) {
-      console.warn(`ASK cache lookup failed: ${err?.message || err}`);
-    }
-  }
-
-  // Verrou atomique : une seule question acceptée par groupe toutes les 60 s.
-  const lock = await db.execute({
-    sql: `INSERT INTO ask_locks (chat_id, asked_at) VALUES (?, CURRENT_TIMESTAMP)
-          ON CONFLICT(chat_id) DO UPDATE SET asked_at = CURRENT_TIMESTAMP
-          WHERE ask_locks.asked_at <= datetime('now', '-${ASK_COOLDOWN_SECONDS} seconds')`,
-    args: [String(chat.id)]
-  });
-
-  if (Number(lock.rowsAffected) === 0) {
-    const remaining = await db.execute({
-      sql: `SELECT MIN(${ASK_COOLDOWN_SECONDS}, MAX(1,
-              ${ASK_COOLDOWN_SECONDS} -
-              CAST(strftime('%s','now') - strftime('%s', asked_at) AS INTEGER)
-            )) AS remaining
-            FROM ask_locks WHERE chat_id = ?`,
-      args: [String(chat.id)]
-    });
-    const seconds =
-      Number(remaining.rows[0]?.remaining) || ASK_COOLDOWN_SECONDS;
-    await tg(env, 'sendMessage', {
-      chat_id: chat.id,
-      text: t(lang, 'ask_cooldown', { seconds }),
-      parse_mode: 'HTML'
-    }).catch(() => {});
-    return;
-  }
-
-  // Message immédiat pour montrer que le bot est vivant.
-  await tg(env, 'sendMessage', {
-    chat_id: chat.id,
-    text: t(lang, 'ask_alive', { name: escapeHtml(displayName) }),
-    parse_mode: 'HTML',
-    reply_to_message_id: msg.message_id,
-    allow_sending_without_reply: true
-  }).catch(() => {});
-
-  try {
-    await dispatchWorkflow(env, {
-      mode: 'ask',
-      chat_id: String(chat.id),
-      user_id: senderId,
-      user_name: displayName,
-      question,
-      question_message_id: String(msg.message_id),
-      photo_file_id: photoFileId,
-      photo_message_id: photoMessageId,
-      lang
-    });
-  } catch (err) {
-    console.error('dispatch ask:', err);
-    await db.execute({
-      sql: 'DELETE FROM ask_locks WHERE chat_id = ?',
-      args: [String(chat.id)]
-    }).catch(() => {});
-    await tg(env, 'sendMessage', {
-      chat_id: chat.id,
-      text: t(lang, 'ask_error'),
-      parse_mode: 'HTML'
-    }).catch(() => {});
-  }
-}
-
-// Quand un membre répond à l'invite « Quelle est ta question ? », on traite sa
-// réponse comme la question d'un /askdepinfo (sans lui faire retaper la
-// commande).
-async function handleAskPromptReply(msg, env, db) {
-  if (!['group', 'supergroup'].includes(msg.chat?.type)) return;
-  if (!msg.from || msg.from.is_bot) return;
-  const reply = msg.reply_to_message;
-  if (!reply || !reply.from?.is_bot) return;
-  const text = String(msg.text || msg.caption || '').trim();
-  const hasPhoto = Boolean(pickLargestPhoto(msg.photo));
-  if (!text && !hasPhoto) return;
-
-  const chatId = String(msg.chat.id);
-  const userId = String(msg.from.id);
-  const promptId = Number(reply.message_id);
-
-  const found = await db.execute({
-    sql: `SELECT 1 FROM ask_prompts
-          WHERE chat_id = ? AND user_id = ? AND message_id = ?
-          LIMIT 1`,
-    args: [chatId, userId, promptId]
-  });
-  if (!found.rows.length) return;
-
-  await db.execute({
-    sql: `DELETE FROM ask_prompts
-          WHERE chat_id = ? AND user_id = ? AND message_id = ?`,
-    args: [chatId, userId, promptId]
-  });
-
-  // On réutilise exactement le flux /askdepinfo (verrou 60 s, message vivant,
-  // workflow ask) en préfixant le texte de la commande.
-  await handleAskDepinfo(
-    {
-      ...msg,
-      text: text ? `/askdepinfo ${text}` : '/askdepinfo'
-    },
-    env,
-    db
-  );
 }
 
 async function handlePrivateMessage(msg, env, db) {
@@ -2117,25 +1874,19 @@ async function handleUpdate(update, env) {
 
   if (!msg.text) {
     if (msg.photo) {
-      // Une photo est mémorisée pour le prochain /secgroupe de ce membre.
+      // Mémorise la photo (média) et gère le cas "planning examens" en attente.
       await handleGroupPhoto(msg, env, db);
       const captionCommand = String(msg.caption || '')
         .trim()
         .split(/\s+/)[0]
         .toLowerCase();
       if (msg.chat.type !== 'private') {
-        if (/^\/secgroupe(@\w+)?$/.test(captionCommand)) {
-          // /secgroupe peut être envoyé directement en légende de la photo.
-          await handleSecgroupe(msg, env, db);
+        if (/^\/depanalyse(@\w+)?$/.test(captionCommand)) {
+          await handleDepanalyse(msg, env, db);
           return;
         }
-        if (/^\/askdepinfo(@\w+)?$/.test(captionCommand)) {
-          // /askdepinfo avec une photo en légende : la photo accompagne la question.
-          await handleAskDepinfo(msg, env, db);
-          return;
-        }
-        // Photo envoyée en réponse à l'invite « Quelle est ta question ? ».
-        await handleAskPromptReply(msg, env, db);
+        // Photo en réponse au message du bot demandant l'emploi du temps.
+        await handleTimetablePhotoReply(msg, env, db);
       }
     } else if (msg.document && msg.chat?.type !== 'private') {
       await rememberGroupMedia(msg, db).catch(() => {});
@@ -2160,10 +1911,6 @@ async function handleUpdate(update, env) {
       await handleStopDepinfo(msg, env, db);
     } else if (/^\/setadmin(@\w+)?$/.test(command)) {
       await handleSetAdmin(msg, env);
-    } else if (/^\/askdepinfo(@\w+)?$/.test(command)) {
-      await handleAskDepinfo(msg, env, db);
-    } else if (/^\/secgroupe(@\w+)?$/.test(command)) {
-      await handleSecgroupe(msg, env, db);
     } else if (/^\/depanalyse(@\w+)?$/.test(command)) {
       await handleDepanalyse(msg, env, db);
     } else if (/^\/mood(@\w+)?$/.test(command)) {
@@ -2171,7 +1918,8 @@ async function handleUpdate(update, env) {
     } else if (/^\/resetdepinfo(@\w+)?$/.test(command)) {
       await handleResetDepinfo(msg, env, db);
     } else {
-      await handleAskPromptReply(msg, env, db);
+      await handleTimetablePhotoReply(msg, env, db);
+      await handleTopicSetupReply(msg, env, db);
     }
   }
 }
@@ -2232,10 +1980,7 @@ export default {
             command: 'stopdepinfo',
             description: t('fr', 'command_stopdepinfo_desc')
           },
-          {
-            command: 'askdepinfo',
-            description: t('fr', 'command_ask_desc')
-          }
+
         ]
       );
       for (const lang of LANGUAGES) {
@@ -2260,19 +2005,12 @@ export default {
               command: 'stopdepinfo',
               description: t(lang, 'command_stopdepinfo_desc')
             },
-            {
-              command: 'askdepinfo',
-              description: t(lang, 'command_ask_desc')
-            }
           ]
         );
       }
 
-      // /secgroupe est réservé au développeur mais doit être disponible dans
-      // tous les groupes de classe : on l'ajoute au scope « administrateurs de
-      // groupe » (eux seuls voient la commande ; les autres membres non).
       for (const lang of LANGUAGES) {
-        results[`secgroupe_${lang}`] = await setCommands(
+        results[`group_admin_${lang}`] = await setCommands(
           env,
           {
             type: 'all_chat_administrators',
@@ -2288,12 +2026,16 @@ export default {
               description: t(lang, 'command_stopdepinfo_desc')
             },
             {
-              command: 'askdepinfo',
-              description: t(lang, 'command_ask_desc')
+              command: 'depanalyse',
+              description: t(lang, 'command_depanalyse_desc')
             },
             {
-              command: 'secgroupe',
-              description: t(lang, 'command_secgroupe_desc')
+              command: 'mood',
+              description: t(lang, 'command_mood_desc') || 'Bot mood (normal/vacation/exam)'
+            },
+            {
+              command: 'resetdepinfo',
+              description: t(lang, 'command_resetdepinfo_desc') || 'Reset bot data for this group'
             },
             {
               command: 'setadmin',

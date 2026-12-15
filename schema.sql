@@ -43,7 +43,8 @@ CREATE TABLE IF NOT EXISTS targets (
   lang TEXT DEFAULT 'fr',
   mood TEXT DEFAULT 'normal',
   last_scheduled_scan_at DATETIME,
-  mood_pending TEXT
+  mood_pending TEXT,
+  topics_opt_out INTEGER DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS announcements (
@@ -99,33 +100,21 @@ CREATE TABLE IF NOT EXISTS deliveries (
   PRIMARY KEY (announcement_id, chat_id)
 );
 
--- Limite d'une question /askdepinfo par groupe (60 secondes).
-CREATE TABLE IF NOT EXISTS ask_locks (
+-- Message envoyé par le bot pour demander la photo de l'emploi du temps.
+-- L'admin répond en reply avec la photo.
+CREATE TABLE IF NOT EXISTS timetable_prompts (
   chat_id TEXT PRIMARY KEY,
-  asked_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
--- Cache des réponses /askdepinfo par groupe (réponse réutilisable).
-CREATE TABLE IF NOT EXISTS ask_cache (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  chat_id TEXT NOT NULL,
-  question_norm TEXT NOT NULL,
-  signature TEXT NOT NULL,
-  answer TEXT NOT NULL,
-  context_key TEXT NOT NULL,
+  message_id INTEGER NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'normal',
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
-CREATE INDEX IF NOT EXISTS idx_ask_cache_chat_sig ON ask_cache(chat_id, signature);
-CREATE INDEX IF NOT EXISTS idx_ask_cache_chat_q ON ask_cache(chat_id, question_norm);
 
--- Invite envoyée quand /askdepinfo est utilisé sans question : le membre peut
--- répondre à ce message avec sa question au lieu de retaper la commande.
-CREATE TABLE IF NOT EXISTS ask_prompts (
-  chat_id TEXT NOT NULL,
-  user_id TEXT NOT NULL,
+-- Message demandant au propriétaire d'activer les sujets (topics).
+CREATE TABLE IF NOT EXISTS topic_setup_prompts (
+  chat_id TEXT PRIMARY KEY,
   message_id INTEGER NOT NULL,
-  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (chat_id, user_id, message_id)
+  owner_user_id TEXT,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
 -- Dernière photo envoyée par un membre dans un groupe : elle sert à /secgroupe

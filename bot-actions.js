@@ -10,10 +10,7 @@ import {
   buildTopicRouterPrompt,
   parseTopicRoute
 } from './topic-router.js';
-import {
-  normalizeAskText as normalizeAskTextShared,
-  buildAskSignature as buildAskSignatureShared
-} from './ask-shared.js';
+
 
 const TARGET_URL = 'https://depinfoskikda.com/';
 const TELEGRAM_TOKEN = process.env.TELEGRAM_TOKEN;
@@ -27,10 +24,6 @@ const REQUEST_ID = process.env.REQUEST_ID ? Number(process.env.REQUEST_ID) : nul
 const USER_ID = process.env.USER_ID || '';
 const CHAT_ID = process.env.CHAT_ID || '';
 const LANG = normalizeLang(process.env.LANG || 'fr');
-const QUESTION = process.env.QUESTION || '';
-const QUESTION_MESSAGE_ID = process.env.QUESTION_MESSAGE_ID
-  ? Number(process.env.QUESTION_MESSAGE_ID)
-  : null;
 const USER_NAME = process.env.USER_NAME || '';
 const PHOTO_FILE_ID = process.env.PHOTO_FILE_ID || '';
 const PHOTO_MESSAGE_ID = process.env.PHOTO_MESSAGE_ID
@@ -177,6 +170,7 @@ async function ensureSchema() {
   await ensureColumn('targets', 'mood', "TEXT DEFAULT 'normal'");
   await ensureColumn('targets', 'last_scheduled_scan_at', 'TEXT');
   await ensureColumn('targets', 'mood_pending', 'TEXT');
+  await ensureColumn('targets', 'topics_opt_out', 'INTEGER DEFAULT 0');
   await ensureColumn('announcements', 'is_important', 'INTEGER DEFAULT 0');
   await ensureColumn('announcements', 'event_at', 'TEXT');
   await ensureColumn('announcements', 'download_url', 'TEXT');
@@ -3844,6 +3838,59 @@ async function sendDailySummary(target, timetable, { mood = 'normal' } = {}) {
   return true;
 }
 
+async function sendMissingTimetableNotice(target, { mood = 'normal' } = {}) {
+  const lang = normalizeLang(target.lang || LANG);
+  const tomorrow = tomorrowInfo();
+  const kind = mood === 'exam' ? 'exam' : 'normal';
+  const summaryKey = `missing-${kind}-${tomorrow.dateKey}`;
+  const chatId = String(target.chat_id);
+
+  const exists = await db.execute({
+    sql: `SELECT 1 FROM daily_summaries WHERE chat_id = ? AND summary_date = ?`,
+    args: [chatId, summaryKey]
+  });
+  if (exists.rows.length) return false;
+
+  const year = escapeHtml(target.annee || '-');
+  const section = escapeHtml(target.section || '1');
+  const groupe = escapeHtml(target.groupe || '-');
+  const isExam = kind === 'exam';
+  const text = isExam
+    ? (lang === 'ar'
+        ? `📝 <b>ملخص الامتحانات</b>\n\n✅ البوت يعمل ويجلب إعلانات السنة/الفوج (${year} / S${section} / G${groupe}).\n⚠️ لكن <b>جدول الامتحانات غير موجود</b> لهذا المجموعة، لذلك لا أستطيع إرسال ملخص الامتحانات.\n\n➡️ <b>رد على هذه الرسالة بصورة جدول الامتحانات</b> وسأحفظه وأستعمله تلقائياً.`
+        : lang === 'en'
+          ? `📝 <b>Exam summary</b>\n\n✅ The bot is running and fetching announcements for this group (${year} / S${section} / G${groupe}).\n⚠️ But the <b>exam timetable is missing</b> for this group, so I cannot send the exam summary.\n\n➡️ <b>Reply to this message with the exam timetable photo</b> and I will save it automatically.`
+          : `📝 <b>Résumé des examens</b>\n\n✅ Le bot fonctionne et récupère les annonces pour ce groupe (${year} / S${section} / G${groupe}).\n⚠️ Mais <b>l'emploi du temps des examens est manquant</b> pour ce groupe, donc je ne peux pas envoyer le résumé des examens.\n\n➡️ <b>Réponds à ce message avec la photo de l'emploi du temps des examens</b> et je l'enregistrerai automatiquement.`)
+    : (lang === 'ar'
+        ? `📅 <b>ملخص الغد</b>\n\n✅ البوت يعمل ويجلب إعلانات السنة/الفوج (${year} / S${section} / G${groupe}).\n⚠️ لكن <b>برنامج الدروس (emploi du temps) غير موجود</b> لهذا المجموعة، لذلك لا أستطيع إرسال ملخص الدروس/التذكيرات المرتبطة بالجدول.\n\n➡️ <b>رد على هذه الرسالة بصورة برنامج الدروس</b> وسأحفظه وأستعمله تلقائياً.`
+        : lang === 'en'
+          ? `📅 <b>Tomorrow summary</b>\n\n✅ The bot is running and fetching announcements for this group (${year} / S${section} / G${groupe}).\n⚠️ But the <b>timetable is missing</b> for this group, so I cannot send timetable summaries/reminders.\n\n➡️ <b>Reply to this message with the timetable photo</b> and I will save it automatically.`
+          : `📅 <b>Résumé de demain</b>\n\n✅ Le bot fonctionne et récupère les annonces pour ce groupe (${year} / S${section} / G${groupe}).\n⚠️ Mais <b>l'emploi du temps est manquant</b> pour ce groupe, donc je ne peux pas envoyer les résumés/rappels liés au programme.\n\n➡️ <b>Réponds à ce message avec la photo de l'emploi du temps</b> et je l'enregistrerai automatiquement.`);
+
+  const sent = await tgCall('sendMessage', {
+    chat_id: chatId,
+    text: sliceTelegramHtml(text),
+    parse_mode: 'HTML',
+    disable_web_page_preview: true
+  });
+
+  if (sent?.message_id) {
+    await db.execute({
+      sql: `INSERT INTO timetable_prompts (chat_id, message_id, kind, created_at)
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(chat_id) DO UPDATE SET message_id=excluded.message_id, kind=excluded.kind, created_at=CURRENT_TIMESTAMP`,
+      args: [chatId, Number(sent.message_id), kind]
+    }).catch(() => {});
+  }
+
+  await db.execute({
+    sql: `INSERT OR IGNORE INTO daily_summaries (chat_id, summary_date) VALUES (?, ?)`,
+    args: [chatId, summaryKey]
+  });
+  console.log(`Notice emploi du temps manquant envoyée à ${target.title || chatId} (${kind}).`);
+  return true;
+}
+
 async function dailyRun() {
   const found = await db.execute(`
     SELECT tg.* FROM targets tg
@@ -3906,6 +3953,11 @@ async function dailyRun() {
       console.log(
         `Résumé du lendemain ignoré (pas d'emploi du temps ${mood === 'exam' ? 'examens' : ''}) : ${target.title || target.chat_id}.`
       );
+      try {
+        await sendMissingTimetableNotice(target, { mood });
+      } catch (err) {
+        console.warn(`Notice emploi du temps manquant impossible pour ${target.chat_id}: ${err?.message || err}`);
+      }
       continue;
     }
     let timetable;
@@ -4394,6 +4446,9 @@ async function runSecgroupe() {
 
     await saveGroupTimetable(chatId, timetable, PHOTO_FILE_ID, { kind });
     console.log(`Emploi du temps (${kind}) enregistré pour ${chatId} (${timetable.slots.length} créneau(x)).`);
+    // Clear timetable prompt / exam pending
+    await db.execute({ sql: `DELETE FROM timetable_prompts WHERE chat_id = ?`, args: [String(chatId)] }).catch(() => {});
+    await db.execute({ sql: `UPDATE targets SET mood_pending = NULL WHERE chat_id = ? AND mood_pending = 'exam_timetable'`, args: [String(chatId)] }).catch(() => {});
 
     if (kind === 'exam') {
       const msg =
@@ -4409,10 +4464,12 @@ async function runSecgroupe() {
     // Le résumé du soir ne part que pour les cibles actives : on prévient le
     // développeur si ce groupe n'est pas (ou plus) activé pour le bot.
     let targetNotice = '';
+    let targetTopicsOptOut = false;
+    let targetOwnerId = '';
     try {
       const targetRow = (
         await db.execute({
-          sql: 'SELECT active, bot_admin FROM targets WHERE chat_id = ?',
+          sql: 'SELECT active, bot_admin, topics_opt_out, owner_user_id FROM targets WHERE chat_id = ?',
           args: [String(chatId)]
         })
       ).rows[0];
@@ -4421,10 +4478,60 @@ async function runSecgroupe() {
       } else if (!Number(targetRow.active) || !Number(targetRow.bot_admin)) {
         targetNotice = t(lang, 'secgroupe_inactive_target');
       }
+      targetTopicsOptOut = Number(targetRow?.topics_opt_out) === 1;
+      targetOwnerId = String(targetRow?.owner_user_id || '');
     } catch (err) {
       console.warn('Vérification de la cible secgroupe impossible :', err.message);
     }
     const withNotice = (text) => (targetNotice ? `${text}\n\n${targetNotice}` : text);
+
+    const sendTopicSetupMessageIfNeeded = async () => {
+      if (targetTopicsOptOut) return false;
+      try {
+        // find group creator
+        let ownerId = targetOwnerId;
+        let ownerMention = '';
+        try {
+          const admins = await tgCall('getChatAdministrators', { chat_id: chatId });
+          const creator = (admins || []).find((m) => m?.status === 'creator');
+          if (creator?.user?.id) {
+            ownerId = String(creator.user.id);
+            const name = [creator.user.first_name, creator.user.last_name].filter(Boolean).join(' ') || creator.user.username || 'Owner';
+            ownerMention = `<a href="tg://user?id=${ownerId}">${escapeHtml(name)}</a>`;
+          }
+        } catch (e) {
+          console.warn('getChatAdministrators impossible:', e?.response?.data?.description || e.message);
+        }
+        if (!ownerMention && ownerId) ownerMention = `<a href="tg://user?id=${ownerId}">Owner</a>`;
+        if (!ownerMention) ownerMention = (lang === 'ar' ? 'صاحب المجموعة' : lang === 'en' ? 'Group owner' : 'le propriétaire du groupe');
+
+        const msg =
+          lang === 'ar'
+            ? `${ownerMention}\n\n⚠️ لا أستطيع إنشاء المواضيع (Topics) لأن المواضيع غير مفعّلة في هذه المجموعة.\n\nلتفعيلها: إعدادات المجموعة → فعّل <b>المواضيع / Topics</b> (Forum).\nبعد التفعيل سأحاول إنشاء المواضيع تلقائياً عند إرسال/إعادة إرسال صورة البرنامج.\n\n<b>ملاحظة:</b> إذا كنت لا تريد تفعيل المواضيع، رد على هذه الرسالة بـ <b>NON</b>.`
+            : lang === 'en'
+              ? `${ownerMention}\n\n⚠️ I can't create topics because Topics are not enabled in this group.\n\nHow to enable: Group settings → enable <b>Topics</b> (Forum).\nAfter enabling, I will create topics automatically when the timetable photo is sent again.\n\n<b>Note:</b> If you don't want to enable topics, reply to this message with <b>NON</b>.`
+              : `${ownerMention}\n\n⚠️ Je ne peux pas créer les sujets car les <b>Topics</b> ne sont pas activés dans ce groupe.\n\nComment activer : Paramètres du groupe → activer <b>Sujets / Topics</b> (Forum).\nAprès activation, je créerai les sujets automatiquement quand la photo de l'emploi du temps sera renvoyée.\n\n<b>Note :</b> Si tu ne veux pas activer les sujets, réponds à ce message par <b>NON</b>.`;
+
+        const sent = await tgCall('sendMessage', {
+          chat_id: chatId,
+          text: msg,
+          parse_mode: 'HTML',
+          disable_web_page_preview: true
+        });
+        if (sent?.message_id) {
+          await db.execute({
+            sql: `INSERT INTO topic_setup_prompts (chat_id, message_id, owner_user_id, created_at)
+                  VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+                  ON CONFLICT(chat_id) DO UPDATE SET message_id=excluded.message_id, owner_user_id=excluded.owner_user_id, created_at=CURRENT_TIMESTAMP`,
+            args: [String(chatId), Number(sent.message_id), ownerId || null]
+          }).catch(() => {});
+        }
+        return true;
+      } catch (e) {
+        console.warn('sendTopicSetupMessageIfNeeded:', e?.response?.data?.description || e.message);
+        return false;
+      }
+    };
 
     const existing = await db.execute({
       sql: 'SELECT topic_id, name FROM group_topics WHERE chat_id = ?',
@@ -4472,10 +4579,15 @@ async function runSecgroupe() {
 
     const created = [];
     const failed = [];
-    const missingToCreate = CREATE_TOPICS ? missing : [];
-    if (!CREATE_TOPICS) {
+    const canTryTopics = CREATE_TOPICS && !targetTopicsOptOut;
+    const missingToCreate = canTryTopics ? missing : [];
+    if (!CREATE_TOPICS && !targetTopicsOptOut) {
       console.log('Création des sujets ignorée (forum/droits indisponibles).');
+      await sendTopicSetupMessageIfNeeded();
+    } else if (targetTopicsOptOut) {
+      console.log('Création des sujets ignorée (opt-out propriétaire).');
     }
+    let forumNotEnabled = false;
     for (const name of missingToCreate) {
       const key = normalizeModuleKey(name);
       known.add(key);
@@ -4501,8 +4613,15 @@ async function runSecgroupe() {
         );
         failed.push({ name, reason });
         console.error(`Création du sujet « ${name} » impossible :`, reason);
+        if (/forum|topics? (?:not )?enabled|not a forum|chat is not a forum/i.test(reason)) {
+          forumNotEnabled = true;
+          break;
+        }
       }
       await sleep(400);
+    }
+    if (forumNotEnabled) {
+      await sendTopicSetupMessageIfNeeded();
     }
 
     const failedList = failed
@@ -4747,7 +4866,7 @@ async function sendMatchingMediaForAsk({ chatId, question, focus, timetable }) {
             chat_id: String(chatId),
             photo: item.file_id,
             caption,
-            reply_to_message_id: QUESTION_MESSAGE_ID || undefined,
+            reply_to_message_id: undefined,
             allow_sending_without_reply: true
           });
         } else {
@@ -4755,7 +4874,7 @@ async function sendMatchingMediaForAsk({ chatId, question, focus, timetable }) {
             chat_id: String(chatId),
             document: item.file_id,
             caption,
-            reply_to_message_id: QUESTION_MESSAGE_ID || undefined,
+            reply_to_message_id: undefined,
             allow_sending_without_reply: true
           });
         }
@@ -4858,10 +4977,10 @@ async function runDepanalyse() {
   }
 
   const summary = lang === 'ar'
-    ? `✅ <b>اكتمل التحليل</b>\n\n• الملفات التي تم تحليلها: <b>${ok}</b>\n• أخطاء: <b>${failed}</b>\n\nيمكنك الآن السؤال عبر /askdepinfo وسأرسل لك الملفات/الصور المتعلقة بالموديل أو TD/TP/المحاضرة.`
+    ? `✅ <b>اكتمل التحليل</b>\n\n• الملفات التي تم تحليلها: <b>${ok}</b>\n• أخطاء: <b>${failed}</b>\n\nتم حفظ التحليل في قاعدة بيانات المجموعة.`
     : lang === 'en'
-      ? `✅ <b>Analysis completed</b>\n\n• Media analyzed: <b>${ok}</b>\n• Errors: <b>${failed}</b>\n\nYou can now ask with /askdepinfo and I will send matching photos/PDFs for the module/TD/TP/course.`
-      : `✅ <b>Analyse terminée</b>\n\n• Médias analysés : <b>${ok}</b>\n• Erreurs : <b>${failed}</b>\n\nTu peux maintenant demander avec /askdepinfo (TD, TP, cours, sujet, module...) et j’enverrai les médias correspondants.`;
+      ? `✅ <b>Analysis completed</b>\n\n• Media analyzed: <b>${ok}</b>\n• Errors: <b>${failed}</b>\n\nThe analysis has been saved in the group database.`
+      : `✅ <b>Analyse terminée</b>\n\n• Médias analysés : <b>${ok}</b>\n• Erreurs : <b>${failed}</b>\n\nL’analyse a été enregistrée dans la base du groupe.`;
 
   await tgCall('sendMessage', {
     chat_id: CHAT_ID,

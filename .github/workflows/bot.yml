@@ -6,7 +6,7 @@ on:
   workflow_dispatch:       # Déclenché en direct par le Worker Cloudflare
     inputs:
       mode:
-        description: 'Mode: admin_request | admin_decision | scrape | refresh | scheduled | daily | ask | secgroupe | notice'
+        description: 'Mode: admin_request | admin_decision | scrape | refresh | scheduled | daily | secgroupe | depanalyse | notice'
         required: true
         default: 'scheduled'
         type: choice
@@ -17,7 +17,6 @@ on:
           - admin_decision
           - scrape
           - refresh
-          - ask
           - secgroupe
           - depanalyse
           - notice
@@ -137,8 +136,6 @@ jobs:
           USER_ID: ${{ inputs.user_id || '' }}
           CHAT_ID: ${{ inputs.chat_id || '' }}
           LANG: ${{ inputs.lang || 'fr' }}
-          QUESTION: ${{ inputs.question || '' }}
-          QUESTION_MESSAGE_ID: ${{ inputs.question_message_id || '' }}
           USER_NAME: ${{ inputs.user_name || '' }}
           PHOTO_FILE_ID: ${{ inputs.photo_file_id || '' }}
           PHOTO_MESSAGE_ID: ${{ inputs.photo_message_id || '' }}
