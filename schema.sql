@@ -40,7 +40,10 @@ CREATE TABLE IF NOT EXISTS targets (
   active INTEGER DEFAULT 1,
   bot_admin INTEGER DEFAULT 1,
   admin_override INTEGER DEFAULT 0,
-  lang TEXT DEFAULT 'fr'
+  lang TEXT DEFAULT 'fr',
+  mood TEXT DEFAULT 'normal',
+  last_scheduled_scan_at DATETIME,
+  mood_pending TEXT
 );
 
 CREATE TABLE IF NOT EXISTS announcements (
@@ -149,6 +152,14 @@ CREATE TABLE IF NOT EXISTS group_topics (
 -- Emploi du temps extrait par l'IA à partir de la photo envoyée avec /secgroupe.
 -- Lié au groupe : la commande /askdepinfo s'en sert pour répondre aux questions.
 CREATE TABLE IF NOT EXISTS group_timetables (
+  chat_id TEXT PRIMARY KEY,
+  timetable_json TEXT NOT NULL,
+  source_file_id TEXT,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Emploi du temps des examens (mode exam). Séparé du programme normal.
+CREATE TABLE IF NOT EXISTS group_exam_timetables (
   chat_id TEXT PRIMARY KEY,
   timetable_json TEXT NOT NULL,
   source_file_id TEXT,

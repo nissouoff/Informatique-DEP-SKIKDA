@@ -149,6 +149,12 @@ const SCHEMA_STATEMENTS = [
     source_file_id TEXT,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
   )`,
+  `CREATE TABLE IF NOT EXISTS group_exam_timetables (
+    chat_id TEXT PRIMARY KEY,
+    timetable_json TEXT NOT NULL,
+    source_file_id TEXT,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  )`,
   `CREATE TABLE IF NOT EXISTS group_media (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     chat_id TEXT NOT NULL,
@@ -233,6 +239,9 @@ async function getDb(env) {
     await ensureColumn('targets', 'lang', "TEXT DEFAULT 'fr'");
     await ensureColumn('targets', 'bot_admin', 'INTEGER DEFAULT 1');
     await ensureColumn('targets', 'admin_override', 'INTEGER DEFAULT 0');
+    await ensureColumn('targets', 'mood', "TEXT DEFAULT 'normal'");
+    await ensureColumn('targets', 'last_scheduled_scan_at', 'TEXT');
+    await ensureColumn('targets', 'mood_pending', 'TEXT');
     await ensureColumn('announcements', 'is_important', 'INTEGER DEFAULT 0');
     await ensureColumn('announcements', 'event_at', 'TEXT');
     await ensureColumn('announcements', 'download_url', 'TEXT');
@@ -562,6 +571,98 @@ async function handleCallback(cb, env, db) {
         : t(lang, 'year_selected', { year }),
       parse_mode: 'HTML'
     });
+    return;
+  }
+
+  // Changement de mood du groupe (admin/dev).
+  const moodMatch = data.match(/^mood:(normal|vacation|exam):(-?\d+)$/);
+  if (moodMatch) {
+    const [, mood, chatId] = moodMatch;
+    const lang = langOf(cb.from);
+    if (!(await canManageGroup(env, chatId, fromId))) {
+      await tg(env, 'answerCallbackQuery', {
+        callback_query_id: cb.id,
+        text: t(lang, 'not_admin'),
+        show_alert: true
+      }).catch(() => {});
+      return;
+    }
+
+    const target = (
+      await db.execute({ sql: 'SELECT * FROM targets WHERE chat_id = ?', args: [chatId] })
+    ).rows[0];
+    if (!target) {
+      await tg(env, 'answerCallbackQuery', {
+        callback_query_id: cb.id,
+        text: 'Target introuvable.',
+        show_alert: true
+      }).catch(() => {});
+      return;
+    }
+
+    if (mood === 'exam') {
+      const exam = (
+        await db.execute({
+          sql: 'SELECT chat_id FROM group_exam_timetables WHERE chat_id = ?',
+          args: [chatId]
+        })
+      ).rows[0];
+      if (!exam) {
+        await db.execute({
+          sql: `UPDATE targets SET mood = 'exam', mood_pending = 'exam_timetable' WHERE chat_id = ?`,
+          args: [chatId]
+        });
+        await tg(env, 'editMessageText', {
+          chat_id: cb.message.chat.id,
+          message_id: cb.message.message_id,
+          text:
+            lang === 'ar'
+              ? '📝 <b>وضع الامتحانات مفعل.</b>\n\nأرسل الآن <b>صورة جدول الامتحانات</b> في المجموعة (كصورة عادية). سأحفظه وأستعمله لملخص 20:00.'
+              : lang === 'en'
+                ? '📝 <b>Exam mode enabled.</b>\n\nNow send the <b>exam timetable photo</b> in the group (as a normal photo). I will save it and use it for the 20:00 summary.'
+                : '📝 <b>Mode examens activé.</b>\n\nEnvoie maintenant la <b>photo de l’emploi du temps des examens</b> dans le groupe (photo normale). Je l’enregistrerai et je l’utiliserai pour le résumé de 20:00.',
+          parse_mode: 'HTML',
+          reply_markup: { inline_keyboard: [] }
+        }).catch(() => {});
+        return;
+      }
+    }
+
+    await db.execute({
+      sql: `UPDATE targets SET mood = ?, mood_pending = NULL, last_scheduled_scan_at = CASE WHEN ? = 'vacation' THEN COALESCE(last_scheduled_scan_at, CURRENT_TIMESTAMP) ELSE last_scheduled_scan_at END WHERE chat_id = ?`,
+      args: [mood, mood, chatId]
+    });
+
+    const label = {
+      normal: lang === 'ar' ? 'عادي' : lang === 'en' ? 'Normal' : 'Normal',
+      vacation: lang === 'ar' ? 'عطلة' : lang === 'en' ? 'Vacation' : 'Vacances',
+      exam: lang === 'ar' ? 'امتحانات' : lang === 'en' ? 'Exams' : 'Examens'
+    }[mood];
+    const desc = {
+      normal:
+        lang === 'ar' ? 'سيعمل البوت كالمعتاد (مسح كل ساعة + ملخص 20:00 + تذكيرات).' :
+        lang === 'en' ? 'Bot will work as usual (hourly scan + 20:00 summary + reminders).' :
+        'Le bot fonctionne comme avant (scan chaque heure + résumé 20:00 + rappels).',
+      vacation:
+        lang === 'ar' ? 'لا ملخص برنامج. مسح كل 48 ساعة. لا تذكيرات إلا للإعلانات العاجلة.' :
+        lang === 'en' ? 'No timetable summary. Scan every 48h. No reminders except urgent announcements.' :
+        'Pas de résumé d’emploi du temps. Scan toutes les 48h. Pas de rappels sauf annonces urgentes/importantes.',
+      exam:
+        lang === 'ar' ? 'ملخص 20:00 يعتمد فقط على جدول الامتحانات + الإعلانات. إعلانات الموقع تبقى عادية.' :
+        lang === 'en' ? '20:00 summary uses exam timetable only + announcements. Site announcements remain normal.' :
+        'Résumé 20:00 basé uniquement sur l’emploi du temps des examens + annonces. Les annonces du site restent normales.'
+    }[mood];
+
+    await tg(env, 'editMessageText', {
+      chat_id: cb.message.chat.id,
+      message_id: cb.message.message_id,
+      text:
+        (lang === 'ar' ? `✅ تم تفعيل الوضع: <b>${label}</b>\n\n${desc}` :
+         lang === 'en' ? `✅ Mode enabled: <b>${label}</b>\n\n${desc}` :
+         `✅ Mode activé : <b>${label}</b>\n\n${desc}`),
+      parse_mode: 'HTML',
+      reply_markup: { inline_keyboard: [] }
+    }).catch(() => {});
     return;
   }
 
@@ -1024,6 +1125,66 @@ async function rememberGroupMedia(msg, db) {
 
 // Mémorise la dernière photo d'un membre dans le groupe : /secgroupe peut ainsi
 // être utilisé juste après la photo, sans avoir à y répondre directement.
+async function maybeHandleExamTimetablePhoto(msg, env, db, photo) {
+  const chat = msg.chat || {};
+  const from = msg.from || {};
+  if (!['group', 'supergroup'].includes(chat.type)) return false;
+  if (!photo || !from.id || from.is_bot) return false;
+  const senderId = String(from.id);
+  const lang = langOf(from);
+  const threadId = msg.message_thread_id ? Number(msg.message_thread_id) : null;
+  const replyOptions = threadId ? { message_thread_id: threadId } : {};
+
+  const row = (
+    await db.execute({
+      sql: `SELECT chat_id, mood, mood_pending FROM targets WHERE chat_id = ?`,
+      args: [String(chat.id)]
+    })
+  ).rows[0];
+  if (!row || String(row.mood_pending || '') !== 'exam_timetable') return false;
+
+  if (!(await canManageGroup(env, chat.id, senderId))) {
+    return false; // silencieux: un membre normal peut envoyer une photo
+  }
+
+  const captionCommand = String(msg.caption || '').trim().split(/\s+/)[0].toLowerCase();
+  // Si c'est une commande secgroupe explicite, laisser le flux normal.
+  if (/^\/secgroupe(@\w+)?$/.test(captionCommand)) return false;
+
+  await db.execute({
+    sql: `UPDATE targets SET mood_pending = NULL WHERE chat_id = ?`,
+    args: [String(chat.id)]
+  });
+
+  await tg(env, 'sendMessage', {
+    chat_id: chat.id,
+    text:
+      lang === 'ar'
+        ? '⏳ جاري قراءة جدول الامتحانات...'
+        : lang === 'en'
+          ? '⏳ Reading exam timetable...'
+          : '⏳ Lecture de l’emploi du temps des examens...',
+    parse_mode: 'HTML',
+    ...replyOptions
+  }).catch(() => {});
+
+  await dispatchWorkflow(env, {
+    mode: 'secgroupe',
+    chat_id: String(chat.id),
+    photo_file_id: String(photo.file_id),
+    photo_message_id: String(msg.message_id || ''),
+    thread_id: threadId ? String(threadId) : '',
+    topics: '0',
+    timetable_kind: 'exam',
+    lang,
+    user_name:
+      [from.first_name, from.last_name].filter(Boolean).join(' ') ||
+      from.username ||
+      ''
+  });
+  return true;
+}
+
 async function handleGroupPhoto(msg, env, db) {
   const chat = msg.chat || {};
   if (!['group', 'supergroup'].includes(chat.type)) return;
@@ -1046,6 +1207,12 @@ async function handleGroupPhoto(msg, env, db) {
     ]
   });
   await rememberGroupMedia(msg, db).catch(() => {});
+
+  // Si le groupe attend la photo de l'emploi du temps des examens (mode exam),
+  // on la traite automatiquement (admin/dev uniquement).
+  await maybeHandleExamTimetablePhoto(msg, env, db, photo).catch((err) => {
+    console.warn('exam timetable pending:', err?.message || err);
+  });
 }
 
 // /secgroupe : lit une photo d'emploi du temps et crée un sujet (topic) par
@@ -1138,13 +1305,16 @@ async function handleSecgroupe(msg, env, db) {
       sql: 'DELETE FROM pending_photos WHERE chat_id = ? AND user_id = ?',
       args: [String(chat.id), senderId]
     });
+    const targetRow = (await db.execute({ sql: 'SELECT mood FROM targets WHERE chat_id = ?', args: [String(chat.id)] })).rows[0];
+    const timetableKind = String(targetRow?.mood || 'normal') === 'exam' ? 'exam' : 'normal';
     await dispatchWorkflow(env, {
       mode: 'secgroupe',
       chat_id: String(chat.id),
       photo_file_id: String(photo.file_id),
       photo_message_id: String(photoMessageId || ''),
       thread_id: threadId ? String(threadId) : '',
-      topics: canCreateTopics ? '1' : '0',
+      topics: (timetableKind === 'exam' ? false : canCreateTopics) ? '1' : '0',
+      timetable_kind: timetableKind,
       lang,
       user_name:
         [from.first_name, from.last_name].filter(Boolean).join(' ') ||
@@ -1160,6 +1330,134 @@ async function handleSecgroupe(msg, env, db) {
       ...replyOptions
     }).catch(() => {});
   }
+}
+
+async function handleMood(msg, env, db) {
+  const chat = msg.chat;
+  const from = msg.from || {};
+  if (!['group', 'supergroup'].includes(chat.type)) return;
+  if (from.is_bot) return;
+
+  const lang = langOf(from);
+  const senderId = String(from.id || '');
+  const threadId = msg.message_thread_id ? Number(msg.message_thread_id) : null;
+  const replyOptions = threadId ? { message_thread_id: threadId } : {};
+  const send = (text, extra = {}) =>
+    tg(env, 'sendMessage', {
+      chat_id: chat.id,
+      text,
+      parse_mode: 'HTML',
+      ...replyOptions,
+      ...extra
+    }).catch(() => {});
+
+  if (!(await canManageGroup(env, chat.id, senderId))) {
+    await send(t(lang, 'not_admin'));
+    return;
+  }
+
+  const target = (
+    await db.execute({ sql: 'SELECT chat_id, mood FROM targets WHERE chat_id = ?', args: [String(chat.id)] })
+  ).rows[0];
+  const current = String(target?.mood || 'normal');
+
+  const labels = {
+    normal: lang === 'ar' ? 'عادي' : lang === 'en' ? 'Normal' : 'Normal',
+    vacation: lang === 'ar' ? 'عطلة' : lang === 'en' ? 'Vacation' : 'Vacances',
+    exam: lang === 'ar' ? 'امتحانات' : lang === 'en' ? 'Exams' : 'Examens'
+  };
+
+  const text =
+    lang === 'ar'
+      ? `⚙️ <b>وضع البوت</b>\n\nالوضع الحالي: <b>${labels[current] || current}</b>\n\nاختر الوضع:`
+      : lang === 'en'
+        ? `⚙️ <b>Bot mood</b>\n\nCurrent mode: <b>${labels[current] || current}</b>\n\nChoose a mode:`
+        : `⚙️ <b>Mode du bot</b>\n\nMode actuel : <b>${labels[current] || current}</b>\n\nChoisis un mode :`;
+
+  await send(text, {
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: `🟢 ${labels.normal}`, callback_data: `mood:normal:${chat.id}` },
+          { text: `🏖️ ${labels.vacation}`, callback_data: `mood:vacation:${chat.id}` }
+        ],
+        [
+          { text: `📝 ${labels.exam}`, callback_data: `mood:exam:${chat.id}` }
+        ]
+      ]
+    }
+  });
+}
+
+async function handleResetDepinfo(msg, env, db) {
+  const chat = msg.chat;
+  const from = msg.from || {};
+  if (!['group', 'supergroup'].includes(chat.type)) return;
+  if (from.is_bot) return;
+
+  const lang = langOf(from);
+  const senderId = String(from.id || '');
+  const threadId = msg.message_thread_id ? Number(msg.message_thread_id) : null;
+  const replyOptions = threadId ? { message_thread_id: threadId } : {};
+  const send = (text) =>
+    tg(env, 'sendMessage', { chat_id: chat.id, text, parse_mode: 'HTML', ...replyOptions }).catch(() => {});
+
+  if (!(await canManageGroup(env, chat.id, senderId))) {
+    await send(t(lang, 'not_admin'));
+    return;
+  }
+
+  const chatId = String(chat.id);
+
+  // Supprimer les sujets Telegram créés par le bot (best effort)
+  let deletedTopics = 0;
+  try {
+    const topics = await db.execute({
+      sql: 'SELECT topic_id, name FROM group_topics WHERE chat_id = ?',
+      args: [chatId]
+    });
+    for (const row of topics.rows || []) {
+      const topicId = Number(row.topic_id);
+      if (!topicId) continue;
+      try {
+        // Telegram Bot API: deleteForumTopic
+        await tg(env, 'deleteForumTopic', { chat_id: chat.id, message_thread_id: topicId });
+        deletedTopics += 1;
+      } catch (err) {
+        console.warn(`reset topic ${topicId}: ${err?.message || err}`);
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  } catch (err) {
+    console.warn('reset topics read:', err?.message || err);
+  }
+
+  // Nettoyage DB du groupe (données bot)
+  const statements = [
+    { sql: 'DELETE FROM group_topics WHERE chat_id = ?', args: [chatId] },
+    { sql: 'DELETE FROM group_timetables WHERE chat_id = ?', args: [chatId] },
+    { sql: 'DELETE FROM group_exam_timetables WHERE chat_id = ?', args: [chatId] },
+    { sql: 'DELETE FROM group_media WHERE chat_id = ?', args: [chatId] },
+    { sql: 'DELETE FROM ask_cache WHERE chat_id = ?', args: [chatId] },
+    { sql: 'DELETE FROM ask_locks WHERE chat_id = ?', args: [chatId] },
+    { sql: 'DELETE FROM ask_prompts WHERE chat_id = ?', args: [chatId] },
+    { sql: 'DELETE FROM pending_photos WHERE chat_id = ?', args: [chatId] },
+    { sql: 'DELETE FROM daily_summaries WHERE chat_id = ?', args: [chatId] },
+    { sql: 'DELETE FROM deliveries WHERE chat_id = ?', args: [chatId] },
+    { sql: `UPDATE targets SET mood = 'normal', mood_pending = NULL, last_scheduled_scan_at = NULL WHERE chat_id = ?`, args: [chatId] }
+  ];
+  for (const stmt of statements) {
+    try { await db.execute(stmt); } catch (err) { console.warn('reset sql:', stmt.sql, err?.message || err); }
+  }
+
+  const msgText =
+    lang === 'ar'
+      ? `♻️ <b>تمت إعادة ضبط البوت لهذه المجموعة.</b>\n\n• تم حذف بيانات المجموعة (البرنامج، برنامج الامتحانات، الوسائط، الكاش، التذكيرات/السجل)\n• تم حذف المواضيع التي أنشأها البوت: <b>${deletedTopics}</b>\n• الوضع: <b>عادي</b>\n\nيمكنك البدء من جديد للفصل الجديد.`
+      : lang === 'en'
+        ? `♻️ <b>Bot reset for this group.</b>\n\n• Group data cleared (timetable, exam timetable, media, cache, reminders/history)\n• Bot-created topics deleted: <b>${deletedTopics}</b>\n• Mood: <b>Normal</b>\n\nYou can set up everything again for the new semester.`
+        : `♻️ <b>Bot réinitialisé pour ce groupe.</b>\n\n• Données du groupe supprimées (emploi du temps, emploi du temps examens, médias, cache, rappels/historique)\n• Sujets créés par le bot supprimés : <b>${deletedTopics}</b>\n• Mode : <b>Normal</b>\n\nTu peux tout reconfigurer pour le nouveau semestre.`;
+
+  await send(msgText);
 }
 
 async function handleDepanalyse(msg, env, db) {
@@ -1235,8 +1533,10 @@ function askQuestionFromText(text) {
 async function getAskContextKey(db, chatId, target) {
   let timetableUpdated = 'none';
   try {
+    const mood = String(target?.mood || 'normal');
+    const table = mood === 'exam' ? 'group_exam_timetables' : 'group_timetables';
     const tt = await db.execute({
-      sql: 'SELECT updated_at FROM group_timetables WHERE chat_id = ?',
+      sql: `SELECT updated_at FROM ${table} WHERE chat_id = ?`,
       args: [String(chatId)]
     });
     timetableUpdated = String(tt.rows[0]?.updated_at || 'none');
@@ -1259,13 +1559,14 @@ async function getAskContextKey(db, chatId, target) {
     });
     latestAnnouncementId = Number(ann.rows[0]?.id || 0);
   } catch {}
-  return `${timetableUpdated}|${latestAnnouncementId}`;
+  return `${String(target?.mood || 'normal')}|${timetableUpdated}|${latestAnnouncementId}`;
 }
 
-async function getAskModuleNames(db, chatId) {
+async function getAskModuleNames(db, chatId, mood = 'normal') {
   try {
+    const table = mood === 'exam' ? 'group_exam_timetables' : 'group_timetables';
     const rows = await db.execute({
-      sql: 'SELECT timetable_json FROM group_timetables WHERE chat_id = ?',
+      sql: `SELECT timetable_json FROM ${table} WHERE chat_id = ?`,
       args: [String(chatId)]
     });
     const raw = rows.rows[0]?.timetable_json;
@@ -1306,7 +1607,7 @@ async function findCachedAskAnswer(db, { chatId, question, target }) {
 
   // 2) Même thème/raison (signature)
   try {
-    const moduleNames = await getAskModuleNames(db, chatId);
+    const moduleNames = await getAskModuleNames(db, chatId, String(target?.mood || 'normal'));
     const signature = buildAskSignature(question, moduleNames);
     // ne pas réutiliser un cache trop générique
     const generic = signature.startsWith('intent=general|day=none|mods=none');
@@ -1865,6 +2166,10 @@ async function handleUpdate(update, env) {
       await handleSecgroupe(msg, env, db);
     } else if (/^\/depanalyse(@\w+)?$/.test(command)) {
       await handleDepanalyse(msg, env, db);
+    } else if (/^\/mood(@\w+)?$/.test(command)) {
+      await handleMood(msg, env, db);
+    } else if (/^\/resetdepinfo(@\w+)?$/.test(command)) {
+      await handleResetDepinfo(msg, env, db);
     } else {
       await handleAskPromptReply(msg, env, db);
     }

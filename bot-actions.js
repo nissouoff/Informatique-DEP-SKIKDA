@@ -53,6 +53,8 @@ const DAILY_DATE = process.env.DAILY_DATE || '';
 // /secgroupe sans sujets : l'emploi du temps est enregistré quand même, mais
 // aucun sujet de module n'est créé (forum désactivé ou droits manquants).
 const CREATE_TOPICS = process.env.TOPICS !== '0';
+// normal | exam
+const TIMETABLE_KIND = (process.env.TIMETABLE_KIND || 'normal').trim().toLowerCase() === 'exam' ? 'exam' : 'normal';
 
 if (!TELEGRAM_TOKEN || !OPENROUTER_API_KEY) {
   throw new Error('Variables TELEGRAM_TOKEN et OPENROUTER_API_KEY manquantes.');
@@ -172,6 +174,9 @@ async function ensureSchema() {
   await ensureColumn('targets', 'lang', "TEXT DEFAULT 'fr'");
   await ensureColumn('targets', 'bot_admin', 'INTEGER DEFAULT 1');
   await ensureColumn('targets', 'admin_override', 'INTEGER DEFAULT 0');
+  await ensureColumn('targets', 'mood', "TEXT DEFAULT 'normal'");
+  await ensureColumn('targets', 'last_scheduled_scan_at', 'TEXT');
+  await ensureColumn('targets', 'mood_pending', 'TEXT');
   await ensureColumn('announcements', 'is_important', 'INTEGER DEFAULT 0');
   await ensureColumn('announcements', 'event_at', 'TEXT');
   await ensureColumn('announcements', 'download_url', 'TEXT');
@@ -1766,7 +1771,11 @@ async function managePinnedMessages() {
            a.id AS announcement_id, a.title, a.body AS announcement_body,
            COALESCE(v.event_at, a.event_at) AS event_at,
            v.ai_title AS variant_ai_title,
-           tg.lang AS chat_lang
+           tg.lang AS chat_lang,
+           tg.mood AS target_mood,
+           COALESCE(v.is_important, a.is_important, 0) AS is_important,
+           COALESCE(v.priority_score, a.priority_score, 50) AS priority_score,
+           COALESCE(v.badge_urgence, a.badge_urgence, '📢 INFO') AS badge_urgence
     FROM deliveries d
     JOIN announcements a ON a.id = d.announcement_id
     JOIN targets tg ON tg.chat_id = d.chat_id
@@ -1821,6 +1830,17 @@ async function managePinnedMessages() {
 
     const chatLang = normalizeLang(row.chat_lang || LANG);
     const locale = { fr: 'fr-FR', en: 'en-GB', ar: 'ar-DZ' }[chatLang] || 'fr-FR';
+
+    // Mode vacances : pas de rappels sauf annonce urgente/importante.
+    const mood = String(row.target_mood || 'normal');
+    const isUrgent =
+      Number(row.is_important) === 1 ||
+      Number(row.priority_score) >= 90 ||
+      /urgent/i.test(String(row.badge_urgence || ''));
+    if (mood === 'vacation' && !isUrgent) {
+      continue;
+    }
+
     // Date seule : on prévient la veille en soirée (6h avant minuit). Avec une
     // heure connue : rappel 20h avant.
     const reminderAt = dateOnly
@@ -1944,10 +1964,11 @@ async function sendAskMessage(key, vars = {}, options = {}) {
 }
 
 // Emploi du temps structuré enregistré par /secgroupe pour ce groupe.
-async function loadGroupTimetable(chatId) {
+async function loadGroupTimetable(chatId, { kind = 'normal' } = {}) {
+  const table = kind === 'exam' ? 'group_exam_timetables' : 'group_timetables';
   try {
     const rows = await db.execute({
-      sql: `SELECT timetable_json, updated_at FROM group_timetables
+      sql: `SELECT timetable_json, updated_at FROM ${table}
             WHERE chat_id = ?`,
       args: [String(chatId)]
     });
@@ -1955,7 +1976,7 @@ async function loadGroupTimetable(chatId) {
     if (!row?.timetable_json) return null;
     return sanitizeTimetable(JSON.parse(row.timetable_json));
   } catch (err) {
-    console.warn(`Emploi du temps illisible : ${err.message}`);
+    console.warn(`Emploi du temps illisible (${kind}): ${err.message}`);
     return null;
   }
 }
@@ -2732,8 +2753,10 @@ async function answerQuestionInner() {
   const effectiveQuestion =
     question || t(LANG, 'ask_photo_question');
 
-  // 1) Emploi du temps structuré enregistré par /secgroupe (cache local du groupe).
-  const timetable = await loadGroupTimetable(CHAT_ID);
+  // 1) Emploi du temps structuré du groupe (normal ou examens selon le mood).
+  const mood = String(target.mood || 'normal');
+  const timetableKind = mood === 'exam' ? 'exam' : 'normal';
+  const timetable = await loadGroupTimetable(CHAT_ID, { kind: timetableKind });
 
   // 2) Dernières annonces DÉJÀ récupérées en cache (aucun scrape/site en direct).
   let stored = [];
@@ -2943,8 +2966,9 @@ async function answerQuestionInner() {
 
       let timetableUpdated = 'none';
       try {
+        const table = (timetableKind === 'exam') ? 'group_exam_timetables' : 'group_timetables';
         const tt = await db.execute({
-          sql: 'SELECT updated_at FROM group_timetables WHERE chat_id = ?',
+          sql: `SELECT updated_at FROM ${table} WHERE chat_id = ?`,
           args: [CHAT_ID]
         });
         timetableUpdated = String(tt.rows[0]?.updated_at || 'none');
@@ -3326,15 +3350,49 @@ async function scrapeForChat() {
   );
 }
 
+function hoursSince(iso) {
+  const t = new Date(String(iso || '')).getTime();
+  if (!Number.isFinite(t)) return Infinity;
+  return (Date.now() - t) / (1000 * 60 * 60);
+}
+
+async function markScheduledScan(targetIds) {
+  for (const chatId of targetIds || []) {
+    try {
+      await db.execute({
+        sql: `UPDATE targets SET last_scheduled_scan_at = CURRENT_TIMESTAMP WHERE chat_id = ?`,
+        args: [String(chatId)]
+      });
+    } catch (err) {
+      console.warn(`last_scheduled_scan_at update failed for ${chatId}: ${err?.message || err}`);
+    }
+  }
+}
+
 async function scheduledRun() {
   const found = await db.execute(`
     SELECT tg.* FROM targets tg
     JOIN users u ON u.user_id = tg.owner_user_id
     WHERE tg.active = 1 AND tg.bot_admin = 1 AND u.status = 'approved'
   `);
-  await syncAndSendForTargets(found.rows);
 
-  console.log(`Scraping planifié terminé (${found.rows.length} groupe(s)).`);
+  const toScan = [];
+  for (const row of found.rows) {
+    const mood = String(row.mood || 'normal');
+    if (mood === 'vacation') {
+      const h = hoursSince(row.last_scheduled_scan_at);
+      if (h < 48) {
+        console.log(`Scan vacances ignoré (<48h) pour ${row.title || row.chat_id} (${h.toFixed(1)}h).`);
+        continue;
+      }
+    }
+    toScan.push(row);
+  }
+
+  await syncAndSendForTargets(toScan);
+  await markScheduledScan(toScan.map((r) => r.chat_id));
+
+  console.log(`Scraping planifié terminé (${toScan.length}/${found.rows.length} groupe(s)).`);
 }
 
 // ---------------------------------------------------------------------------
@@ -3481,15 +3539,22 @@ function formatDailySlot(slot, lang) {
 
 // Version déterministe : aucune invention possible, construite uniquement
 // depuis l'emploi du temps et le texte des annonces déjà en cache.
-function buildDeterministicDailyBody(slots, announcements, lang) {
+function buildDeterministicDailyBody(slots, announcements, lang, { mood = 'normal' } = {}) {
   const blocks = [];
+  const examMode = mood === 'exam';
   if (slots.length) {
+    const header = examMode
+      ? (lang === 'ar' ? '📝 <b>امتحانات الغد:</b>' : lang === 'en' ? '📝 <b>Tomorrow exams:</b>' : '📝 <b>Examens de demain :</b>')
+      : t(lang, 'daily_sessions_header');
     blocks.push(
-      `${t(lang, 'daily_sessions_header')}\n` +
+      `${header}\n` +
         slots.map((slot) => formatDailySlot(slot, lang)).join('\n')
     );
   } else {
-    blocks.push(t(lang, 'daily_no_sessions'));
+    const none = examMode
+      ? (lang === 'ar' ? '• لا توجد امتحانات مبرمجة غداً.' : lang === 'en' ? '• No exams scheduled tomorrow.' : '• Aucun examen prévu demain.')
+      : t(lang, 'daily_no_sessions');
+    blocks.push(none);
   }
   if (announcements.length) {
     const lines = announcements
@@ -3554,10 +3619,15 @@ function dailyTextProviders() {
   return providers;
 }
 
-async function buildDailyBodyWithAI(target, slots, announcements, tomorrow) {
+async function buildDailyBodyWithAI(target, slots, announcements, tomorrow, { mood = 'normal' } = {}) {
   const lang = normalizeLang(target.lang || LANG);
   const languageName =
     lang === 'ar' ? 'arabe' : lang === 'en' ? 'anglais' : 'français';
+  const examMode = mood === 'exam';
+  const slotsLabel = examMode
+    ? "EXAMENS DE DEMAIN (planning d'examens enregistré, déjà filtré sur demain)"
+    : "SÉANCES DE DEMAIN (emploi du temps enregistré, déjà filtré sur demain)";
+  const noneSlots = examMode ? "Aucun examen dans le planning." : "Aucune séance dans l'emploi du temps.";
 
   const prompt = `
 Tu rédiges le résumé du lendemain pour un groupe Telegram du Département d'Informatique de Skikda.
@@ -3566,7 +3636,7 @@ Langue de réponse obligatoire : ${languageName}.
 Date de demain : ${formatDateLabel(tomorrow.date, lang)} (${tomorrow.weekdayFr}).
 Groupe : ${target.annee}, section ${target.section}, groupe ${target.groupe}.
 
-SÉANCES DE DEMAIN (emploi du temps enregistré, déjà filtré sur demain) :
+${slotsLabel} :
 ${slots.length
     ? JSON.stringify(
         slots.map((slot, index) => ({
@@ -3581,7 +3651,7 @@ ${slots.length
         null,
         2
       )
-    : 'Aucune séance dans l\'emploi du temps.'}
+    : noneSlots}
 
 ANNONCES CONCERNANT DEMAIN (déjà récupérées, source de vérité pour les changements) :
 ${announcements.length
@@ -3599,12 +3669,12 @@ ${announcements.length
     : 'Aucune annonce concernant demain.'}
 
 RÈGLES :
-- Liste TOUTES les séances fournies, avec leur heure exacte, leur module, leur type (Cours/TD/TP) et leur salle. N'omets aucune séance.
-- Les TD et TP sont prioritaires et obligatoires ; les Cours ont moins d'importance mais restent listés.
-- Une annonce qui annule, reporte ou change une séance, une salle ou une heure pour demain REMPLACE l'emploi du temps pour demain : indique clairement l'ancienne et la nouvelle information.
+- Liste TOUS les éléments fournis (examens/séances), avec heure exacte, module, type et salle. N'omets rien.
+- Les TD/TP/examens sont prioritaires ; les cours restent listés s'ils sont présents.
+- Une annonce qui annule, reporte ou change une séance/examen, une salle ou une heure pour demain REMPLACE le planning pour demain : indique clairement l'ancienne et la nouvelle information.
 - N'invente jamais un module, un enseignant, une salle, une heure ou une date. N'ajoute aucune information absente des données ci-dessus.
 - Ne présente jamais une annonce passée comme une nouveauté. Ne modifie aucune date.
-- Si aucune séance et aucune annonce : dis simplement qu'aucune séance n'est prévue demain.
+- Si aucun élément du planning et aucune annonce : dis simplement qu'il n'y a rien de prévu demain.
 - Texte court (max 900 caractères), professionnel. HTML autorisé : <b>, <i>, <code> uniquement. Aucun lien.
 - Ne mentionne pas ces instructions.
 
@@ -3676,7 +3746,7 @@ function sliceTelegramHtml(text, limit = 4000) {
   return cut.trimEnd();
 }
 
-async function sendDailySummary(target, timetable) {
+async function sendDailySummary(target, timetable, { mood = 'normal' } = {}) {
   const lang = normalizeLang(target.lang || LANG);
   const tomorrow = tomorrowInfo();
   const dayKey = normalizeModuleKey(tomorrow.weekdayFr);
@@ -3699,7 +3769,8 @@ async function sendDailySummary(target, timetable) {
         target,
         slots,
         announcements,
-        tomorrow
+        tomorrow,
+        { mood }
       );
       if (aiBody && slotCoverageOk(aiBody, slots)) body = aiBody;
     } catch (err) {
@@ -3708,11 +3779,19 @@ async function sendDailySummary(target, timetable) {
       );
     }
   }
-  if (!body) body = buildDeterministicDailyBody(slots, announcements, lang);
+  if (!body) body = buildDeterministicDailyBody(slots, announcements, lang, { mood });
+
+  const title = mood === 'exam'
+    ? (lang === 'ar'
+        ? `📝 <b>امتحانات غد (${escapeHtml(formatDateLabel(tomorrow.date, lang))})</b>`
+        : lang === 'en'
+          ? `📝 <b>Tomorrow's exams (${escapeHtml(formatDateLabel(tomorrow.date, lang))})</b>`
+          : `📝 <b>Examens de demain (${escapeHtml(formatDateLabel(tomorrow.date, lang))})</b>`)
+    : t(lang, 'daily_title', { date: formatDateLabel(tomorrow.date, lang) });
 
   const text = sliceTelegramHtml(
     [
-      t(lang, 'daily_title', { date: formatDateLabel(tomorrow.date, lang) }),
+      title,
       body,
       t(lang, 'daily_footer')
     ].join('\n\n')
@@ -3784,31 +3863,48 @@ async function dailyRun() {
     return;
   }
 
-  // 1) Scan automatique des annonces (même logique que le scan horaire). Un
-  // incident de scraping ne doit pas empêcher le résumé du lendemain : dans ce
-  // cas on utilise simplement le cache d'annonces existant.
+  // 1) Scan automatique des annonces (même logique que le scan horaire).
+  // Vacances : scan seulement si 48h écoulées. Normal/Exam : scan normal.
+  const toScan = [];
+  for (const target of active) {
+    const mood = String(target.mood || 'normal');
+    if (mood === 'vacation') {
+      const h = hoursSince(target.last_scheduled_scan_at);
+      if (h < 48) {
+        console.log(`Scan 20:00 vacances ignoré (<48h) pour ${target.title || target.chat_id}.`);
+        continue;
+      }
+    }
+    toScan.push(target);
+  }
   try {
-    await syncAndSendForTargets(active);
+    await syncAndSendForTargets(toScan);
+    await markScheduledScan(toScan.map((r) => r.chat_id));
   } catch (err) {
     console.error(
       `Scan automatique avant le résumé du lendemain impossible : ${err.message}`
     );
   }
 
-  // 2) Résumé du lendemain, uniquement pour les groupes avec emploi du temps.
-  const tables = await db.execute(
-    'SELECT chat_id, timetable_json FROM group_timetables'
-  );
-  const byChat = new Map(
-    tables.rows.map((row) => [String(row.chat_id), row.timetable_json])
-  );
+  // 2) Résumé du lendemain selon le mood.
+  const normalTables = await db.execute('SELECT chat_id, timetable_json FROM group_timetables');
+  const examTables = await db.execute('SELECT chat_id, timetable_json FROM group_exam_timetables');
+  const byNormal = new Map(normalTables.rows.map((row) => [String(row.chat_id), row.timetable_json]));
+  const byExam = new Map(examTables.rows.map((row) => [String(row.chat_id), row.timetable_json]));
 
   let sent = 0;
   for (const target of active) {
-    const raw = byChat.get(String(target.chat_id));
+    const mood = String(target.mood || 'normal');
+    if (mood === 'vacation') {
+      console.log(`Résumé ignoré (mode vacances) : ${target.title || target.chat_id}.`);
+      continue;
+    }
+
+    const timetableMap = mood === 'exam' ? byExam : byNormal;
+    const raw = timetableMap.get(String(target.chat_id));
     if (!raw) {
       console.log(
-        `Résumé du lendemain ignoré (pas d'emploi du temps) : ${target.title || target.chat_id}.`
+        `Résumé du lendemain ignoré (pas d'emploi du temps ${mood === 'exam' ? 'examens' : ''}) : ${target.title || target.chat_id}.`
       );
       continue;
     }
@@ -3816,21 +3912,16 @@ async function dailyRun() {
     try {
       timetable = sanitizeTimetable(JSON.parse(raw));
     } catch (err) {
-      console.warn(
-        `Emploi du temps illisible pour ${target.chat_id} : ${err.message}`
-      );
+      console.warn(`Emploi du temps illisible pour ${target.chat_id} : ${err.message}`);
       continue;
     }
-    const days = [
-      ...new Set((timetable.slots || []).map((slot) => slot.day || '?'))
-    ];
+    const days = [...new Set((timetable.slots || []).map((slot) => slot.day || '?'))];
     console.log(
-      `Emploi du temps ${target.title || target.chat_id} : ` +
-        `${(timetable.slots || []).length} créneau(x) — jours : ` +
-        `${days.join(', ') || 'aucun'}.`
+      `Emploi du temps ${mood === 'exam' ? 'examens ' : ''}${target.title || target.chat_id} : ` +
+        `${(timetable.slots || []).length} créneau(x) — jours : ${days.join(', ') || 'aucun'}.`
     );
     try {
-      if (await sendDailySummary(target, timetable)) sent += 1;
+      if (await sendDailySummary(target, timetable, { mood })) sent += 1;
     } catch (err) {
       console.error(
         `Résumé du lendemain impossible pour ${target.title || target.chat_id} : ` +
@@ -4226,9 +4317,10 @@ async function readTimetableFromPhoto(fileId) {
   return best;
 }
 
-async function saveGroupTimetable(chatId, timetable, sourceFileId) {
+async function saveGroupTimetable(chatId, timetable, sourceFileId, { kind = 'normal' } = {}) {
+  const table = kind === 'exam' ? 'group_exam_timetables' : 'group_timetables';
   await db.execute({
-    sql: `INSERT INTO group_timetables (chat_id, timetable_json, source_file_id, updated_at)
+    sql: `INSERT INTO ${table} (chat_id, timetable_json, source_file_id, updated_at)
           VALUES (?, ?, ?, CURRENT_TIMESTAMP)
           ON CONFLICT(chat_id) DO UPDATE SET
             timetable_json = excluded.timetable_json,
@@ -4278,6 +4370,7 @@ async function topicStillExists(chatId, topicId, name) {
 async function runSecgroupe() {
   const chatId = CHAT_ID;
   const lang = LANG;
+  const kind = TIMETABLE_KIND;
   const reply = (text) =>
     tgCall('sendMessage', {
       chat_id: chatId,
@@ -4299,8 +4392,19 @@ async function runSecgroupe() {
       return;
     }
 
-    await saveGroupTimetable(chatId, timetable, PHOTO_FILE_ID);
-    console.log(`Emploi du temps enregistré pour ${chatId} (${timetable.slots.length} créneau(x)).`);
+    await saveGroupTimetable(chatId, timetable, PHOTO_FILE_ID, { kind });
+    console.log(`Emploi du temps (${kind}) enregistré pour ${chatId} (${timetable.slots.length} créneau(x)).`);
+
+    if (kind === 'exam') {
+      const msg =
+        lang === 'ar'
+          ? `✅ تم حفظ <b>جدول الامتحانات</b> (${timetable.slots.length} حصة).\nسيتم استعماله في ملخص الساعة 20:00.`
+          : lang === 'en'
+            ? `✅ <b>Exam timetable</b> saved (${timetable.slots.length} slot(s)).\nIt will be used for the 20:00 summary.`
+            : `✅ <b>Emploi du temps des examens</b> enregistré (${timetable.slots.length} créneau(x)).\nIl sera utilisé pour le résumé de 20:00.`;
+      await reply(msg);
+      return;
+    }
 
     // Le résumé du soir ne part que pour les cibles actives : on prévient le
     // développeur si ce groupe n'est pas (ou plus) activé pour le bot.

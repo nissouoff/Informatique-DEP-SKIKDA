@@ -69,6 +69,10 @@ on:
         description: "Creer les sujets de module (secgroupe) : 1 = oui, 0 = non"
         required: false
         type: string
+      timetable_kind:
+        description: "Type d'emploi du temps (secgroupe): normal | exam"
+        required: false
+        type: string
       notice_chat_id:
         description: 'Destinataire du message ponctuel (mode notice)'
         required: false
@@ -140,6 +144,7 @@ jobs:
           PHOTO_MESSAGE_ID: ${{ inputs.photo_message_id || '' }}
           THREAD_ID: ${{ inputs.thread_id || '' }}
           TOPICS: ${{ inputs.topics || '1' }}
+          TIMETABLE_KIND: ${{ inputs.timetable_kind || 'normal' }}
           NOTICE_CHAT_ID: ${{ inputs.notice_chat_id || '' }}
           NOTICE_MESSAGE_ID: ${{ inputs.notice_message_id || '' }}
           NOTICE_TEXT: ${{ inputs.notice_text || '' }}
